@@ -11,9 +11,16 @@ junk reads. A set of chimeric UMIs has the construct barcode of A but both
 spacers of B, with more barcode reads than spacer reads, so the read-count
 vote picks A and spacer priority picks B.
 
-Writes into the output directory:
-  feature_reference.csv, whitelist_tru.txt, translation_nxt.txt,
-  libraries.tsv, FC_R1.fastq.gz, FC_R2.fastq.gz,
+Usage: make_synthetic.py OUT_DIR UMI_LENGTH {translation,no-translation}
+
+With "translation" (3' chemistries) guide reads carry CS1 barcodes that map to
+the polyA whitelist through a translation table; with "no-translation" (5',
+3' v2) they carry the polyA barcodes directly.
+
+Writes into OUT_DIR:
+  feature_reference.csv, libraries.tsv, guides_{1,2}_R{1,2}.fastq.gz,
+  cellranger/lib/python/cellranger/barcodes/3M-february-2018_TRU.txt.gz
+  cellranger/lib/python/cellranger/barcodes/translation/3M-february-2018_NXT.txt.gz
   expected_vote.csv, expected_spacer_priority.csv
 """
 import csv
@@ -25,6 +32,8 @@ from collections import Counter
 
 rng = random.Random(7)
 OUT = sys.argv[1]
+UMI_LEN = int(sys.argv[2])
+USE_TRANSLATION = sys.argv[3] == 'translation'
 os.makedirs(OUT, exist_ok=True)
 
 BC_CAPTURE = 'TGGAATTCTCGGGTGCCAAGG'
@@ -77,15 +86,17 @@ with open(os.path.join(OUT, 'feature_reference.csv'), 'w', newline='') as f:
         w.writerow([c['name'] + '-1', c['name'], 'R2', DR1 + '(BC)', c['sp1']] + common)
         w.writerow([c['name'] + '-2', c['name'], 'R2', DR2 + '(BC)', c['sp2']] + common)
 
-# ---- whitelist: TruSeq list plus Nextera translation ----
-tru = list({rand_seq(16) for _ in range(400)})
-nxt = list({rand_seq(16) for _ in range(len(tru))})[:len(tru)]
+# ---- whitelist: polyA barcodes plus CS1 -> polyA translation ----
+tru = sorted({rand_seq(16) for _ in range(400)})
+nxt = sorted({rand_seq(16) for _ in range(len(tru))})[:len(tru)]
 tru = tru[:len(nxt)]
-with open(os.path.join(OUT, 'whitelist_tru.txt'), 'w') as f:
+bc_dir = os.path.join(OUT, 'cellranger', 'lib', 'python', 'cellranger', 'barcodes')
+os.makedirs(os.path.join(bc_dir, 'translation'), exist_ok=True)
+with gzip.open(os.path.join(bc_dir, '3M-february-2018_TRU.txt.gz'), 'wt') as f:
     f.write('\n'.join(tru) + '\n')
-with open(os.path.join(OUT, 'translation_nxt.txt'), 'w') as f:
+with gzip.open(os.path.join(bc_dir, 'translation', '3M-february-2018_NXT.txt.gz'), 'wt') as f:
     f.write('\n'.join(f'{t}\t{n}' for t, n in zip(tru, nxt)) + '\n')
-nxt_of = dict(zip(tru, nxt))
+nxt_of = dict(zip(tru, nxt)) if USE_TRANSLATION else {t: t for t in tru}
 
 # ---- reads ----
 def r1_read(cell, umi, bc_seq):
@@ -111,9 +122,9 @@ for ci, cell in enumerate(cells):
     used = set()
     for c in rng.sample(constructs, n_guides):
         for _ in range(rng.randint(5, 20)):
-            umi = rand_seq(12)
+            umi = rand_seq(UMI_LEN)
             while (cell, umi) in used:
-                umi = rand_seq(12)
+                umi = rand_seq(UMI_LEN)
             used.add((cell, umi))
             # every molecule gets at least one spacer read so it is always assignable
             slots = ['sp1'] + [rng.choice(['bc', 'sp1', 'sp2']) for _ in range(rng.randint(0, 3))]
@@ -126,7 +137,7 @@ for ci, cell in enumerate(cells):
     if ci % 4 == 0:
         a, b = rng.sample(constructs, 2)
         for _ in range(3):
-            umi = rand_seq(12)
+            umi = rand_seq(UMI_LEN)
             pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(b, 'sp1')))
             pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(b, 'sp2')))
             pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(a, 'bc')))
@@ -136,24 +147,27 @@ for ci, cell in enumerate(cells):
 
 # junk read pairs and cell-barcode errors (1 mismatch, still correctable)
 for _ in range(300):
-    pairs.append((rng.choice(cells), rand_seq(12), rand_seq(R1_LEN), rand_seq(R2_LEN)))
+    pairs.append((rng.choice(cells), rand_seq(UMI_LEN), rand_seq(R1_LEN), rand_seq(R2_LEN)))
 rng.shuffle(pairs)
-with gzip.open(os.path.join(OUT, 'FC_R1.fastq.gz'), 'wt') as f1, \
-        gzip.open(os.path.join(OUT, 'FC_R2.fastq.gz'), 'wt') as f2:
-    for i, (cell, umi, r1, r2) in enumerate(pairs):
-        if i % 20 == 0:
-            r1 = substitute(r1[:16], 1) + r1[16:]
-        f1.write(f'@read{i} 1:N:0\n{r1}\n+\n{"I" * len(r1)}\n')
-        f2.write(f'@read{i} 2:N:0\n{r2}\n+\n{"I" * len(r2)}\n')
-
-with open(os.path.join(OUT, 'libraries.tsv'), 'w') as f:
-    f.write('name\tr1\tr2\n')
-    f.write(f'FC\t{OUT}/FC_R1.fastq.gz\t{OUT}/FC_R2.fastq.gz\n')
+# split into two FASTQ pairs of one library (e.g. two lanes)
+half = len(pairs) // 2
+with open(os.path.join(OUT, 'libraries.tsv'), 'w') as lib:
+    lib.write('library_id\tlibrary_type\tfastq_r1\tfastq_r2\n')
+    for part, subset in ((1, pairs[:half]), (2, pairs[half:])):
+        r1_path = os.path.join(OUT, f'guides_{part}_R1.fastq.gz')
+        r2_path = os.path.join(OUT, f'guides_{part}_R2.fastq.gz')
+        lib.write(f'guides\tCRISPR Guide Capture\t{r1_path}\t{r2_path}\n')
+        with gzip.open(r1_path, 'wt') as f1, gzip.open(r2_path, 'wt') as f2:
+            for i, (cell, umi, r1, r2) in enumerate(subset):
+                if i % 20 == 0:
+                    r1 = substitute(r1[:16], 1) + r1[16:]
+                f1.write(f'@read{part}_{i} 1:N:0\n{r1}\n+\n{"I" * len(r1)}\n')
+                f2.write(f'@read{part}_{i} 2:N:0\n{r2}\n+\n{"I" * len(r2)}\n')
 for fname, truth in [('expected_vote.csv', truth_vote),
                      ('expected_spacer_priority.csv', truth_priority)]:
     with open(os.path.join(OUT, fname), 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow(['cell_barcode', 'gene_name', 'count'])
+        w.writerow(["cell_barcode", "feature_name", "count"])
         for (cell, g), n in sorted(truth.items()):
             w.writerow([cell, g, n])
 print(f'{len(pairs):,} read pairs, {sum(truth_vote.values()):,} UMIs -> {OUT}')

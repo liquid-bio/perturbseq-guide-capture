@@ -1,18 +1,32 @@
 #!/bin/bash
-# End-to-end test on synthetic data: read-count vote and spacer priority.
+# End-to-end tests on synthetic data: three chemistries, read-count vote and
+# spacer priority, compared exactly with the known truth.
 set -euo pipefail
 cd "$(dirname "$0")"
 PY=${PYTHON:-python3}
-D=$PWD/data
-$PY make_synthetic.py "$D"
-common=(--ref-csv "$D/feature_reference.csv" --lib-list "$D/libraries.tsv"
-        --whitelist-tru "$D/whitelist_tru.txt" --translation-nxt "$D/translation_nxt.txt"
-        --fc-library-names FC --max-n-bases 2 --allow-indel --max-indel 1 --indel-sub-mm 2
-        --workers 2 --chunk-size 1000)
-$PY ../extract_grna.py "${common[@]}" --output-dir "$D/out_vote" 2> "$D/out_vote.log"
-$PY ../extract_grna.py "${common[@]}" --output-dir "$D/out_priority" \
-    --barcode-captures TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA 2> "$D/out_priority.log"
-$PY check.py "$D/out_vote" "$D/expected_vote.csv"
-$PY check.py "$D/out_priority" "$D/expected_spacer_priority.csv"
-grep "Spacer priority" "$D/out_priority/output_log_FC.log"
+CAPTURES=TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA
+matching=(--max-n 2 --allow-indels --max-indels 1 --indel-max-substitutions 2
+          --workers 2 --chunk-size 1000)
+
+run_case() {  # name chemistry umi_length translation|no-translation barcode-options...
+    local name=$1 chem=$2 umi=$3 mode=$4; shift 4
+    local d=$PWD/data/$name
+    $PY make_synthetic.py "$d" "$umi" "$mode"
+    for rule in vote spacer_priority; do
+        local extra=()
+        [[ $rule == spacer_priority ]] && extra=(--construct-barcode-captures "$CAPTURES")
+        $PY ../perturbseq_guide_capture.py --feature-ref "$d/feature_reference.csv" \
+            --libraries "$d/libraries.tsv" --output-dir "$d/out_$rule" \
+            --chemistry "$chem" "$@" "${matching[@]}" ${extra[@]+"${extra[@]}"} 2> "$d/out_$rule.log"
+        $PY check.py "$d/out_$rule/guides" "$d/expected_$rule.csv"
+    done
+}
+
+WL=cellranger/lib/python/cellranger/barcodes/3M-february-2018_TRU.txt.gz
+# 3' v3: CS1 barcodes, whitelist and translation found via --cellranger
+run_case SC3Pv3 SC3Pv3 12 translation --cellranger "$PWD/data/SC3Pv3/cellranger"
+# GEM-X 5' v3: polyA barcodes, no translation
+run_case SC5Pv3 SC5Pv3 12 no-translation --barcode-whitelist "$PWD/data/SC5Pv3/$WL"
+# 3' v2: 10 bp UMI, no translation
+run_case SC3Pv2 SC3Pv2 10 no-translation --barcode-whitelist "$PWD/data/SC3Pv2/$WL"
 echo "All tests passed."
