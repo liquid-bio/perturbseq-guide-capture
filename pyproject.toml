@@ -17,6 +17,7 @@ test = ["pytest"]
 
 [project.scripts]
 perturbseq-guide-capture = "perturbseq_guide_capture.cli:main"
+perturbseq-guide-capture-demo = "perturbseq_guide_capture.demo:main"
 
 [project.urls]
 Repository = "https://github.com/liquid-bio/perturbseq-guide-capture"

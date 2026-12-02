@@ -2,6 +2,7 @@
 
 import csv
 import gzip
+import os
 import sys
 
 from .chemistry import CRISPR_TYPE, GEX_TYPE
@@ -49,11 +50,22 @@ def read_chunks(read_pairs, chunk_size, lib_id):
         yield chunk
 
 
+LIBRARY_COLUMNS = ['library_id', 'library_type', 'fastq_r1', 'fastq_r2']
+
+
 def load_libraries(path):
-    """Load the library TSV; rows with the same library_id are merged."""
+    """Load the library TSV; rows with the same library_id are merged.
+
+    Relative FASTQ paths are taken relative to the directory of the TSV.
+    """
+    base = os.path.dirname(os.path.abspath(path))
     libraries = {}
     with open(path, newline='') as f:
-        for row in csv.DictReader(f, delimiter='\t'):
+        reader = csv.DictReader(f, delimiter='\t')
+        if not set(LIBRARY_COLUMNS) <= set(reader.fieldnames or []):
+            sys.exit(f'ERROR: {path} must be tab-separated with the columns '
+                     f'{", ".join(LIBRARY_COLUMNS)}; found header: {reader.fieldnames}')
+        for row in reader:
             lib_id, lib_type = row['library_id'].strip(), row['library_type'].strip()
             if lib_type not in (GEX_TYPE, CRISPR_TYPE):
                 sys.exit(f'ERROR: library {lib_id}: library_type must be "{GEX_TYPE}" '
@@ -61,5 +73,9 @@ def load_libraries(path):
             if lib_id in libraries and libraries[lib_id][0] != lib_type:
                 sys.exit(f'ERROR: library {lib_id} is listed with two library types')
             libraries.setdefault(lib_id, (lib_type, []))[1].append(
-                (row['fastq_r1'].strip(), row['fastq_r2'].strip()))
+                tuple(os.path.join(base, row[c].strip()) for c in ('fastq_r1', 'fastq_r2')))
+    missing = [p for _, pairs in libraries.values() for pair in pairs for p in pair
+               if not os.path.exists(p)]
+    if missing:
+        sys.exit('ERROR: FASTQ files not found:\n  ' + '\n  '.join(missing))
     return libraries

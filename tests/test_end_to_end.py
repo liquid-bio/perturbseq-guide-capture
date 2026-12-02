@@ -8,7 +8,6 @@ import sys
 
 import pytest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 BARCODES = os.path.join('cellranger', 'lib', 'python', 'cellranger', 'barcodes')
 MATCHING = ['--max-n', '2', '--allow-indels', '--max-indels', '1',
             '--indel-max-substitutions', '2', '--workers', '2', '--chunk-size', '1000']
@@ -44,8 +43,9 @@ def read_mtx(mtx_dir):
 def library(request, tmp_path_factory):
     chemistry, umi_length, translation, barcode_source = request.param
     d = str(tmp_path_factory.mktemp(chemistry))
-    subprocess.run([sys.executable, os.path.join(HERE, 'make_synthetic.py'), d, str(umi_length),
-                    'translation' if translation else 'no-translation'], check=True)
+    subprocess.run([sys.executable, '-m', 'perturbseq_guide_capture.demo', d,
+                    '--umi-length', str(umi_length)] + ([] if translation else ['--no-translation']),
+                   check=True, capture_output=True)
     if barcode_source == 'cellranger':
         barcode_args = ['--cellranger', os.path.join(d, 'cellranger')]
     else:

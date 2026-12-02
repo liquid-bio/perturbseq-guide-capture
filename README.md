@@ -18,12 +18,23 @@ Cell Ranger looks for each feature on one read only, with one capture pattern pe
 Python ≥ 3.9 (tested with 3.12). The only dependency is [edlib](https://github.com/Martinsos/edlib).
 
 ```bash
+python -m pip install --upgrade pip   # old pip versions cannot build the package
 pip install git+https://github.com/liquid-bio/perturbseq-guide-capture
-# or, from a clone:
-pip install .
 ```
 
-This installs the `perturbseq-guide-capture` command; `python -m perturbseq_guide_capture` works the same way.
+This installs two commands: `perturbseq-guide-capture` (also available as `python -m perturbseq_guide_capture`) and `perturbseq-guide-capture-demo`.
+
+## Quick start
+
+`perturbseq-guide-capture-demo` writes a small synthetic library into a directory. The library has 60 cells, 24 constructs (two spacers and a construct barcode each) and about 2,800 read pairs, together with a mock Cell Ranger directory holding its barcode whitelist. It prints the command to run:
+
+```bash
+perturbseq-guide-capture-demo demo
+perturbseq-guide-capture --feature-ref demo/feature_reference.csv --libraries demo/libraries.tsv \
+    --cellranger demo/cellranger --output-dir demo/out
+```
+
+The results are in `demo/out/guides/` (see [Outputs](#outputs)). For real data, replace the three input files and point `--cellranger` to a Cell Ranger installation.
 
 ## Supported chemistries
 
@@ -56,7 +67,7 @@ Gene01-2,Gene01,R2,TAATTTCTACTGTCGTAGAT(BC),TGCATGCAGTCAGTACGATCGAT,CRISPR Guide
 
 `(BC)TGGAATTC…` means the guide sequence lies immediately before the capture sequence; `TAATTTCTAC…(BC)` means it lies immediately after.
 
-**Libraries** (`--libraries`): a TSV with columns `library_id`, `library_type`, `fastq_r1` and `fastq_r2` (plain or gzipped FASTQ). `library_type` is `Gene Expression` or `CRISPR Guide Capture`, as in Cell Ranger. Rows with the same `library_id`, for example several lanes, are processed as one library. Gene Expression libraries are also searched for guide reads, which helps when guide transcripts are polyadenylated.
+**Libraries** (`--libraries`): a tab-separated table with columns `library_id`, `library_type`, `fastq_r1` and `fastq_r2` (plain or gzipped FASTQ). Relative paths are taken relative to the directory of the table. `library_type` is `Gene Expression` or `CRISPR Guide Capture`, as in Cell Ranger. Rows with the same `library_id`, for example several lanes, are processed as one library. Gene Expression libraries are also searched for guide reads, which helps when guide transcripts are polyadenylated.
 
 ```tsv
 library_id	library_type	fastq_r1	fastq_r2
@@ -152,7 +163,7 @@ One directory per library, `<output-dir>/<library_id>/`:
 | File | Content |
 |---|---|
 | `guide_counts.csv` | UMIs per (cell barcode, feature name): `umi_count`, and the split by best match of each UMI into `umi_exact`, `umi_sub_1`, `umi_sub_2`, … and `umi_indel` |
-| `feature_bc_matrix/` | The same counts in 10x MTX format (`matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`), with all features in the reference and barcodes suffixed `-1` as in Cell Ranger; reads with `scanpy.read_10x_mtx(path, gex_only=False)` or Seurat `Read10X` |
+| `feature_bc_matrix/` | The same counts in 10x MTX format (`matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`), with all features in the reference and barcodes suffixed `-1` as in Cell Ranger; the layout of Cell Ranger 3 and later; tested with `scanpy.read_10x_mtx(path, gex_only=False)` |
 | `read_matches.csv.gz` | Every matched read end before UMI collapsing: cell barcode, UMI, feature id and name, target gene, read (R1/R2), capture sequence, slot, observed and reference sequence, substitutions, indels, read name |
 | `summary.csv` | Read pair and UMI metrics, one per row |
 | `summary.txt` | The parameters used and the same metrics in readable form |
@@ -173,15 +184,18 @@ Read ends where a capture sequence was found but no feature was assigned are cou
 | `umi.py` | Per-UMI vote and slot rules |
 | `pipeline.py` | Chunking, worker processes, one library end to end |
 | `output.py` | Output files |
+| `demo.py` | The synthetic demo library (`perturbseq-guide-capture-demo`) |
 
 ## Tests
 
 ```bash
+git clone https://github.com/liquid-bio/perturbseq-guide-capture
+cd perturbseq-guide-capture
 pip install ".[test]"
 pytest
 ```
 
-- `tests/test_end_to_end.py` builds a synthetic dual-spacer library: 60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs. The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The test runs the command on this library for all six chemistries and all three slot rules, and checks the counts and the MTX exactly against the known truth. `SC3Pv3` finds its barcode files through `--cellranger`; the other chemistries get them directly.
+- `tests/test_end_to_end.py` uses the demo library: 60 cells, 24 constructs, about 2,800 read pairs in two FASTQ pairs. The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The test runs the command on this library for all six chemistries and all three slot rules, and checks the counts and the MTX exactly against the known truth. `SC3Pv3` finds its barcode files through `--cellranger`; the other chemistries get them directly.
 - `tests/test_slots.py` checks the majority and priority rules on hand-made cases.
 - `tests/test_alignment.py` compares the indel alignment with exhaustive enumeration of all alignments on random reads.
 - `tests/test_thresholds.py` checks that mismatch thresholds are applied exactly. Capture sequences with exactly `--capture-mismatches` mismatches are always found, also above 2. An indel-free hit is never accepted beyond `--protospacer-mismatches`. Percentages are rounded half up.

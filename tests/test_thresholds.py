@@ -37,7 +37,8 @@ def test_capture_found_at_the_mismatch_limit(max_mm):
             'capture_max_mm': max_mm, 'capture_lookup': build_capture_lookup(CAPTURE, max_mm),
             'lookups': {'seq_len': 23}}
     for _ in range(300):
-        read = rand_seq(rng, 10) + mutate(rng, CAPTURE, rng.sample(range(len(CAPTURE)), max_mm)) + rand_seq(rng, 40)
+        capture = mutate(rng, CAPTURE, rng.sample(range(len(CAPTURE)), max_mm))
+        read = rand_seq(rng, 10) + capture + rand_seq(rng, 40)
         hit = find_capture_with_mismatches(read, info)
         assert hit is not None and hit.mm == max_mm
 
