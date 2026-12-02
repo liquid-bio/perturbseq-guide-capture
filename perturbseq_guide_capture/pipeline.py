@@ -9,12 +9,12 @@ from .barcodes import correct_cell_barcode, count_barcode_priors
 from .chemistry import BARCODE_LENGTH, CRISPR_TYPE
 from .fastq import normalize_read_name, read_chunks
 from .matching import match_read_end
-from .umi import BARCODE_SLOT, resolve_umi_conflicts
+from .umi import resolve_umi_conflicts
 
 
 RawRecord = namedtuple('RawRecord', [
     'cell_barcode', 'umi', 'feature_id', 'feature_name',
-    'target_gene_id', 'target_gene_name', 'read', 'capture_sequence',
+    'target_gene_id', 'target_gene_name', 'read', 'capture_sequence', 'slot',
     'observed_sequence', 'reference_sequence', 'substitutions', 'indels', 'read_name'
 ])
 
@@ -32,7 +32,7 @@ READ_METRICS = [
     'r2_capture_found', 'r2_feature_matched', 'r2_no_match', 'r2_ambiguous', 'r2_indel_matches',
     'read_pairs_matched_r1_only', 'read_pairs_matched_r2_only',
     'read_pairs_matched_both', 'read_pairs_matched_neither',
-    'umis_spacer_priority_applied', 'umis_spacer_priority_changed',
+    'umis_slot_rule_applied', 'umis_slot_rule_changed',
 ]
 
 
@@ -57,11 +57,11 @@ def process_chunk(chunk, ref_data):
     allow_indel = ref_data['allow_indels']
     max_indel = ref_data['max_indels']
     indel_sub_mm = ref_data['indel_max_substitutions']
-    barcode_captures = ref_data['construct_barcode_captures']
+    track_slots = ref_data['slot_rule'] != 'vote'
 
     stats = make_empty_stats()
     umi_gene_votes = {}  # (cell, umi) -> {feature_name: [count, best_score, best_record]}
-    umi_slots = {} if barcode_captures is not None else None  # (cell, umi) -> {slot: {feature_name}}
+    umi_slots = {} if track_slots else None  # (cell, umi) -> {slot: {feature_name}}
     raw_records = []
 
     for r1_name, r1_seq_raw, r1_qual, r2_name, r2_seq_raw, r2_qual in chunk:
@@ -142,7 +142,7 @@ def process_chunk(chunk, ref_data):
                     cell_barcode=cell_barcode, umi=umi,
                     feature_id=gid, feature_name=gname,
                     target_gene_id=target_gid, target_gene_name=target_gname,
-                    read=read, capture_sequence=cap_info['capture_seq'],
+                    read=read, capture_sequence=cap_info['capture_seq'], slot=cap_info['slot'],
                     observed_sequence=observed_sequence, reference_sequence=seq,
                     substitutions=mm, indels=indel, read_name=read_name
                 ))
@@ -152,12 +152,10 @@ def process_chunk(chunk, ref_data):
         if 'N' in umi or not (r1_all or r2_all):
             continue
 
-        if barcode_captures is not None:
+        if track_slots:
             slots = umi_slots.setdefault((cell_barcode, umi), {})
             for value, mm, indel, observed_sequence, cap_info in r1_all + r2_all:
-                slot = (BARCODE_SLOT if cap_info['capture_seq'] in barcode_captures
-                        else cap_info['capture_seq'])
-                slots.setdefault(slot, set()).add(value[1])
+                slots.setdefault(cap_info['slot'], set()).add(value[1])
 
         gene_matches = defaultdict(list)
         for is_r1, matches in ((True, r1_all), (False, r2_all)):
@@ -223,7 +221,7 @@ def process_library(lib_id, lib_type, read_pairs, ref_data, bc_data, args):
     }
 
     umi_gene_votes = {}
-    umi_slots = {} if ref_data['construct_barcode_captures'] is not None else None
+    umi_slots = {} if ref_data['slot_rule'] != 'vote' else None
     raw_records = []
     stats = make_empty_stats()
     t0 = time.time()
@@ -253,9 +251,9 @@ def process_library(lib_id, lib_type, read_pairs, ref_data, bc_data, args):
     elapsed = time.time() - t0
 
     # Resolve UMI conflicts globally after all chunks are merged: one
-    # (cell, umi) -> one feature name (spacer consensus first if
-    # --construct-barcode-captures is set, then read-count vote).
-    assignments = resolve_umi_conflicts(umi_gene_votes, umi_slots, stats)
+    # (cell, umi) -> one feature name (slot rule first, then read-count vote).
+    assignments = resolve_umi_conflicts(umi_gene_votes, umi_slots, stats,
+                                        ref_data['slot_rule'], ref_data['slot_tiers'])
 
     # counts[(cell, feature)] = {'exact': n, 'sub': {k: n}, 'indel': n}
     counts = defaultdict(lambda: {'exact': 0, 'sub': defaultdict(int), 'indel': 0})

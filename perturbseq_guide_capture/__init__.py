@@ -29,4 +29,4 @@ barcodes (whitelists) -> pipeline (chunks, workers) -> capture and matching
 (per read end) -> umi (per-UMI assignment) -> output (files).
 """
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'

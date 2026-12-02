@@ -11,7 +11,7 @@ Cell Ranger looks for each feature on one read only, with one capture pattern pe
 - scans **both R1 and R2**, with any number of capture patterns per read;
 - `(BC)` can be at the **start or end** of a pattern, and protospacers in different capture groups can have **different lengths**;
 - allows **mismatches** in the capture sequence and protospacer, and an optional **indel** fallback via [edlib](https://github.com/Martinsos/edlib);
-- for dual-spacer vectors with a separate construct barcode, can let **two agreeing spacers override a conflicting construct barcode** (`--construct-barcode-captures`).
+- for constructs read in several places (for example two spacers and a construct barcode), resolves conflicting reads of one UMI by **the majority of those places**, or by a priority you choose (`--slot-rule`).
 
 ## Installation
 
@@ -76,13 +76,12 @@ perturbseq-guide-capture --feature-ref feature_reference.csv --libraries librari
     --cellranger /path/to/cellranger --output-dir out
 ```
 
-Add options as needed. For example, to tolerate N bases and indels, use 16 processes, and let agreeing spacers override the construct barcode:
+Add options as needed. For example, to tolerate N bases and indels and use 16 processes:
 
 ```bash
 perturbseq-guide-capture --feature-ref feature_reference.csv --libraries libraries.tsv \
     --cellranger /path/to/cellranger --output-dir out \
-    --max-n 2 --allow-indels --workers 16 \
-    --construct-barcode-captures TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA
+    --max-n 2 --allow-indels --workers 16
 ```
 
 Run `perturbseq-guide-capture --help` for the full list.
@@ -107,7 +106,8 @@ Run `perturbseq-guide-capture --help` for the full list.
 | `--allow-indels` | off | Also match protospacers with insertions or deletions |
 | `--max-indels` | `1` | Maximum insertions + deletions |
 | `--indel-max-substitutions` | `2` | Maximum substitutions in a match with indels |
-| `--construct-barcode-captures` | off | Capture sequences (pattern without `(BC)`) that read a construct barcode; see [Spacer priority](#spacer-priority---construct-barcode-captures) |
+| `--slot-rule` | `majority` | How a UMI read in several slots is resolved before the read-count vote: `majority`, `priority` or `vote`; see [Slot rules](#slot-rules) |
+| `--slot-priority` | – | For `--slot-rule priority`: slot numbers from highest to lowest tier, e.g. `2+3,1` |
 
 **Run**
 
@@ -123,17 +123,27 @@ With 16 workers and `--allow-indels`, throughput is about 70,000–160,000 read 
 1. **Cell barcode correction**: a re-implementation of Cell Ranger's `1MM_multi_Nbase_pseudocounts`. A first pass over R1 counts exact whitelist hits as the prior. A barcode not in the whitelist is corrected to a 1-mismatch neighbour if that neighbour's posterior confidence exceeds 0.975. The posterior uses the prior with a pseudocount of 1 and the base error probability from the quality score, capped at Q33.
 2. **Capture search**: on each read end, every capture group is searched with up to `--capture-mismatches` mismatches, at positions that leave room for the protospacer. Exact and 1-mismatch hits come from a precomputed variant table; 2-mismatch hits come from a 3-segment pigeonhole index; higher thresholds scan every position. If nothing is found and the read contains N, every position is scanned again with N matching any base, up to `--max-n` per capture. The best capture group is used. If two groups tie, the read end is dropped.
 3. **Protospacer matching, substitutions first**: the sequence next to the capture is matched by exact lookup, then with 1 and 2 mismatches, and a unique hit is final. Only if this gives no match or a tie is the indel fallback run. edlib preselects references within the edit distance limit. Each candidate is then aligned exactly, anchored next to the capture and free at the far end, with the fewest indels and then the fewest substitutions. Bases skipped next to the capture count as indels. The last reference base must align to a read base, so a terminal deletion cannot stand in for a substitution, unless the read ends inside the protospacer. An alignment with an indel is accepted only if it needs fewer substitutions than any alignment without one, so an indel is never added just to get under a threshold. With `--allow-indels`, a protospacer cut short by the end of the read by up to `--max-indels` bases can still match, and is counted as an indel. Ties are rejected at every stage; a tie is never broken at random. Substitutions go first because Illumina errors are mostly substitutions. If the two kinds of hit were ranked together, a spurious 1-indel hit could outrank a true 2-substitution hit.
-4. **UMI resolution**: each read end gives at most one feature name. Votes from R1 and R2 and from all reads of a (cell barcode, UMI) are pooled across chunks. The UMI goes to the name with the most supporting read ends. Ties are broken by best (mismatches + indels, mismatches), and UMIs still tied are discarded. UMIs containing N are not counted.
+4. **UMI resolution**: each read end gives at most one feature name. Votes from R1 and R2 and from all reads of a (cell barcode, UMI) are pooled across chunks. If the slot rule (below) does not decide, the UMI goes to the name with the most supporting read ends. Ties are broken by best (mismatches + indels, mismatches), and UMIs still tied are discarded. UMIs containing N are not counted.
 
-### Spacer priority (`--construct-barcode-captures`)
+### Slot rules
 
-In vectors that carry two spacers and a separate construct barcode, the barcode can disagree with the spacers because of PCR template switching or mis-assembled plasmids. When `--construct-barcode-captures` is given, every feature found through those capture sequences counts as the *construct barcode slot*, and every other capture sequence is one *spacer slot*. Slots are defined by capture sequence only: if one spacer is read through two different capture sequences, for example on R1 and on R2, it forms two slots. Before the read-count vote, a UMI is assigned to construct B if:
+A construct can be read in several places, here called *slots*: for example a construct barcode and two spacers, each found through its own capture sequence. Slots are numbered from the feature reference, in order of first appearance, and listed at startup and in `summary.txt`:
 
-- reads from at least two spacer slots were seen,
-- every spacer slot read only construct B,
-- and the construct barcode slot read some construct other than B.
+```
+slot 1: R1 (BC)TGGAATTCTCGGGTGCCAAGG + R2 CCTTGGCACCCGAGAATTCCA(BC)
+slot 2: R2 TAATTTCTACTCTTGTAGAT(BC)
+slot 3: R2 TAATTTCTACTGTCGTAGAT(BC)
+```
 
-All other UMIs are resolved by the vote as before. Without the option, results are identical to the plain vote. The summary reports how many UMIs the rule was applied to and how many of them differ from the vote.
+Each capture pattern is one slot. The exception is two patterns that read the same sequence from the two ends of the molecule: their capture sequences are reverse complements, `(BC)` sits on opposite sides, and every feature's sequences are reverse complements too. These two patterns form one slot, like slot 1 above.
+
+When the reads of one UMI disagree between slots, `--slot-rule` decides before the read-count vote:
+
+- `majority` (default): construct B wins if at least two slots read only B, they are more than half of the slots read, and some slot read another construct. A library with a single slot is never affected.
+- `priority`: `--slot-priority` lists slots from the highest tier down, tiers separated by `,` and slots of one tier by `+`; unlisted slots form the lowest tier. The highest tier with any slot read decides. If all its slots were read and all read only construct B, and a lower slot read another construct, B wins; otherwise the vote decides. For example, `2+3,1` lets two agreeing spacers override the construct barcode, but not one spacer alone.
+- `vote`: the read-count vote only.
+
+In vectors with two spacers and a construct barcode, the barcode can disagree with the spacers because of PCR template switching or mis-assembled plasmids. The summary reports how many UMIs the slot rule decided and how many of them differ from the vote.
 
 ## Outputs
 
@@ -143,7 +153,7 @@ One directory per library, `<output-dir>/<library_id>/`:
 |---|---|
 | `guide_counts.csv` | UMIs per (cell barcode, feature name): `umi_count`, and the split by best match of each UMI into `umi_exact`, `umi_sub_1`, `umi_sub_2`, … and `umi_indel` |
 | `feature_bc_matrix/` | The same counts in 10x MTX format (`matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`), with all features in the reference and barcodes suffixed `-1` as in Cell Ranger; reads with `scanpy.read_10x_mtx(path, gex_only=False)` or Seurat `Read10X` |
-| `read_matches.csv.gz` | Every matched read end before UMI collapsing: cell barcode, UMI, feature id and name, target gene, read (R1/R2), capture sequence, observed and reference sequence, substitutions, indels, read name |
+| `read_matches.csv.gz` | Every matched read end before UMI collapsing: cell barcode, UMI, feature id and name, target gene, read (R1/R2), capture sequence, slot, observed and reference sequence, substitutions, indels, read name |
 | `summary.csv` | Read pair and UMI metrics, one per row |
 | `summary.txt` | The parameters used and the same metrics in readable form |
 
@@ -160,7 +170,7 @@ Read ends where a capture sequence was found but no feature was assigned are cou
 | `fastq.py` | FASTQ pairs and the library table |
 | `capture.py` | Capture sequence search |
 | `matching.py` | Protospacer matching and the indel alignment |
-| `umi.py` | Per-UMI vote and spacer priority |
+| `umi.py` | Per-UMI vote and slot rules |
 | `pipeline.py` | Chunking, worker processes, one library end to end |
 | `output.py` | Output files |
 
@@ -171,7 +181,8 @@ pip install ".[test]"
 pytest
 ```
 
-- `tests/test_end_to_end.py` builds a synthetic dual-spacer library: 60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs. The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The test runs the command on this library for all six chemistries, with and without `--construct-barcode-captures`, and checks the counts and the MTX exactly against the known truth. `SC3Pv3` finds its barcode files through `--cellranger`; the other chemistries get them directly.
+- `tests/test_end_to_end.py` builds a synthetic dual-spacer library: 60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs. The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The test runs the command on this library for all six chemistries and all three slot rules, and checks the counts and the MTX exactly against the known truth. `SC3Pv3` finds its barcode files through `--cellranger`; the other chemistries get them directly.
+- `tests/test_slots.py` checks the majority and priority rules on hand-made cases.
 - `tests/test_alignment.py` compares the indel alignment with exhaustive enumeration of all alignments on random reads.
 - `tests/test_thresholds.py` checks that mismatch thresholds are applied exactly. Capture sequences with exactly `--capture-mismatches` mismatches are always found, also above 2. An indel-free hit is never accepted beyond `--protospacer-mismatches`. Percentages are rounded half up.
 

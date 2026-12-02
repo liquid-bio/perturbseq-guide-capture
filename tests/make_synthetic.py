@@ -7,9 +7,12 @@ its reverse complement after the reverse-complement capture) and two 23 bp
 spacers, each after its own direct repeat on R2.
 
 Reads carry substitutions, 1 bp deletions in spacers, cell-barcode errors and
-junk reads. A set of chimeric UMIs has the construct barcode of A but both
-spacers of B, with more barcode reads than spacer reads, so the read-count
-vote picks A and spacer priority picks B.
+junk reads. Two kinds of conflicting UMIs test the slot rules (slot 1 =
+construct barcode, 2 = spacer 1, 3 = spacer 2):
+  barcode A (6 read ends), spacer 1 B, spacer 2 B
+      vote -> A, majority -> B, priority 2+3,1 -> B
+  barcode A, spacer 1 A (1 read end each), spacer 2 B (3 read ends)
+      vote -> B, majority -> A, priority 2+3,1 -> B (no rule, vote)
 
 Usage: make_synthetic.py OUT_DIR UMI_LENGTH {translation,no-translation}
 
@@ -21,7 +24,7 @@ Writes into OUT_DIR:
   feature_reference.csv, libraries.tsv, guides_{1,2}_R{1,2}.fastq.gz,
   cellranger/lib/python/cellranger/barcodes/3M-february-2018_TRU.txt.gz
   cellranger/lib/python/cellranger/barcodes/translation/3M-february-2018_NXT.txt.gz
-  expected_vote.csv, expected_spacer_priority.csv
+  expected_vote.csv, expected_majority.csv, expected_priority.csv
 """
 import csv
 import gzip
@@ -115,7 +118,7 @@ def r2_read(c, slot):
 
 
 pairs = []            # (cell_barcode_as_read, umi, r1_seq, r2_seq)
-truth_vote, truth_priority = Counter(), Counter()
+truth_vote, truth_majority, truth_priority = Counter(), Counter(), Counter()
 cells = rng.sample(tru, N_CELLS)
 for ci, cell in enumerate(cells):
     n_guides = 2 if ci % 5 == 0 else 1
@@ -131,8 +134,8 @@ for ci, cell in enumerate(cells):
             for slot in slots:
                 bc_on_r1 = c['bc'] if rng.random() < 0.3 else None
                 pairs.append((cell, umi, r1_read(cell, umi, bc_on_r1), r2_read(c, slot)))
-            truth_vote[(cell, c['name'])] += 1
-            truth_priority[(cell, c['name'])] += 1
+            for truth in (truth_vote, truth_majority, truth_priority):
+                truth[(cell, c['name'])] += 1
     # chimeric UMIs: barcode of A (6 read ends), both spacers of B (2 read ends)
     if ci % 4 == 0:
         a, b = rng.sample(constructs, 2)
@@ -143,6 +146,18 @@ for ci, cell in enumerate(cells):
             pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(a, 'bc')))
             pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(a, 'bc')))
             truth_vote[(cell, a['name'])] += 1
+            truth_majority[(cell, b['name'])] += 1
+            truth_priority[(cell, b['name'])] += 1
+    # split-spacer UMIs: barcode A + spacer 1 A (1 read end each), spacer 2 B (3 read ends)
+    if ci % 4 == 1:
+        a, b = rng.sample(constructs, 2)
+        for _ in range(2):
+            umi = rand_seq(UMI_LEN)
+            pairs.append((cell, umi, r1_read(cell, umi, a['bc']), r2_read(a, 'sp1')))
+            for _ in range(3):
+                pairs.append((cell, umi, r1_read(cell, umi, None), r2_read(b, 'sp2')))
+            truth_vote[(cell, b['name'])] += 1
+            truth_majority[(cell, a['name'])] += 1
             truth_priority[(cell, b['name'])] += 1
 
 # junk read pairs and cell-barcode errors (1 mismatch, still correctable)
@@ -164,7 +179,8 @@ with open(os.path.join(OUT, 'libraries.tsv'), 'w') as lib:
                 f1.write(f'@read{part}_{i} 1:N:0\n{r1}\n+\n{"I" * len(r1)}\n')
                 f2.write(f'@read{part}_{i} 2:N:0\n{r2}\n+\n{"I" * len(r2)}\n')
 for fname, truth in [('expected_vote.csv', truth_vote),
-                     ('expected_spacer_priority.csv', truth_priority)]:
+                     ('expected_majority.csv', truth_majority),
+                     ('expected_priority.csv', truth_priority)]:
     with open(os.path.join(OUT, fname), 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(["cell_barcode", "feature_name", "count"])

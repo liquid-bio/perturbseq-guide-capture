@@ -189,7 +189,42 @@ def load_reference(ref_csv, pattern_mm_arg='10%', sequence_mm_arg='10%'):
             ref_data['captures'][read] = {}
         ref_data['captures'][read][(capture_seq, capture_pos)] = capture_info
 
+    ref_data['slots'] = assign_slots(capture_groups, ref_data['captures'])
     return ref_data
+
+
+def revcomp(seq):
+    return seq[::-1].translate(str.maketrans('ACGTN', 'TGCAN'))
+
+
+def assign_slots(capture_groups, captures):
+    """Number the physical slots of the constructs, in order of first appearance.
+
+    Each capture group is one slot, except that two groups whose capture
+    sequences are reverse complements, with (BC) on opposite sides, and whose
+    feature sequences are the reverse complements of each other for every
+    feature, are the same slot read from the two ends of the molecule.
+    Sets capture_info['slot'] and returns {slot: [(read, pattern), ...]}.
+    """
+    slots = {}
+    keys = []
+    for key, grna_map in capture_groups.items():
+        read, capture_seq, capture_pos = key
+        features = {(v[1], seq) for seq, v in grna_map.items()}
+        slot = None
+        for other, other_slot in keys:
+            o_read, o_seq, o_pos = other
+            o_features = {(v[1], revcomp(seq)) for seq, v in capture_groups[other].items()}
+            if o_seq == revcomp(capture_seq) and o_pos != capture_pos and o_features == features:
+                slot = other_slot
+                break
+        if slot is None:
+            slot = len(slots) + 1
+        keys.append((key, slot))
+        pattern = '(BC)' + capture_seq if capture_pos == 'front' else capture_seq + '(BC)'
+        slots.setdefault(slot, []).append((read, pattern))
+        captures[read][(capture_seq, capture_pos)]['slot'] = slot
+    return slots
 
 
 def set_lookup_max_mm(ref_data, pattern_mm_arg, sequence_mm_arg):

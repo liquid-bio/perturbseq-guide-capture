@@ -12,6 +12,7 @@ from .matching import EDLIB_IMPORT_ERROR, EDLIB_LARGE_LIBRARY_WARNING_THRESHOLD,
 from .output import write_outputs
 from .pipeline import process_library
 from .reference import load_reference, set_lookup_max_mm
+from .umi import SLOT_RULES
 
 
 def parse_args():
@@ -61,12 +62,15 @@ def parse_args():
                        help='Maximum insertions plus deletions in the fallback (default: 1)')
     match.add_argument('--indel-max-substitutions', type=int, default=2,
                        help='Maximum substitutions in the fallback (default: 2)')
-    match.add_argument('--construct-barcode-captures', default='',
-                       help='Comma-separated capture sequences (pattern without "(BC)") '
-                            'that read a construct barcode; all other capture sequences '
-                            'are spacer slots. When set, a UMI whose spacer slots (>=2) '
-                            'all agree on one construct is assigned to it even if the '
-                            'construct barcode points elsewhere. (default: off)')
+    match.add_argument('--slot-rule', choices=SLOT_RULES, default='majority',
+                       help='How a UMI read in several slots of a construct is resolved '
+                            'before the read-count vote: "majority" (slots in the majority '
+                            'win), "priority" (see --slot-priority) or "vote" (read-count '
+                            'vote only). Slots are numbered at startup. (default: majority)')
+    match.add_argument('--slot-priority', default='',
+                       help='For --slot-rule priority: slot numbers from highest to lowest '
+                            'tier, tiers separated by "," and slots of one tier by "+", '
+                            'e.g. 2+3,1. Unlisted slots form the lowest tier.')
 
     run = parser.add_argument_group('run')
     run.add_argument('--workers', type=int, default=1,
@@ -82,10 +86,20 @@ def parse_args():
     if args.allow_indels and edlib is None:
         parser.error('--allow-indels requires the Python package edlib '
                      f'(pip install edlib). Import error: {EDLIB_IMPORT_ERROR}')
-    args.construct_barcode_captures = {
-        x.strip().upper() for x in args.construct_barcode_captures.split(',') if x.strip()
-    } or None
+    if args.slot_rule == 'priority' and not args.slot_priority:
+        parser.error('--slot-rule priority needs --slot-priority')
     return args
+
+
+def parse_slot_tiers(text, slots):
+    """'2+3,1' -> [{2, 3}, {1}]; slots not listed are added as the lowest tier."""
+    tiers = [{int(s) for s in tier.split('+')} for tier in text.split(',') if tier.strip()]
+    listed = [s for tier in tiers for s in tier]
+    unknown = set(listed) - set(slots)
+    if unknown or len(listed) != len(set(listed)):
+        sys.exit(f'ERROR: --slot-priority {text}: slots must be among {sorted(slots)}, each once')
+    rest = set(slots) - set(listed)
+    return tiers + ([rest] if rest else [])
 
 
 def main():
@@ -121,13 +135,15 @@ def main():
         print('WARNING: edlib indel matching scans every reference sequence; large '
               f'libraries (>{EDLIB_LARGE_LIBRARY_WARNING_THRESHOLD:,}) may be slow.',
               file=sys.stderr, flush=True)
-    if args.construct_barcode_captures is not None:
-        known = {cap_seq for captures in ref_data['captures'].values()
-                 for cap_seq, _ in captures}
-        unknown = args.construct_barcode_captures - known
-        if unknown:
-            sys.exit('ERROR: --construct-barcode-captures not found in reference patterns: '
-                     + ','.join(sorted(unknown)))
+    slot_lines = [f"slot {slot}: " + ' + '.join(f'{read} {pattern}' for read, pattern in groups)
+                  for slot, groups in ref_data['slots'].items()]
+    print('Slots:\n  ' + '\n  '.join(slot_lines), file=sys.stderr, flush=True)
+    slot_tiers = (parse_slot_tiers(args.slot_priority, ref_data['slots'])
+                  if args.slot_rule == 'priority' else None)
+    slot_rule_text = args.slot_rule
+    if slot_tiers:
+        slot_rule_text += ' ' + ' > '.join('+'.join(map(str, sorted(t))) for t in slot_tiers)
+    print(f'Slot rule: {slot_rule_text}', file=sys.stderr, flush=True)
     for read, capture_dict in ref_data['captures'].items():
         for (cap_seq, cap_pos), info in capture_dict.items():
             print(f"{read} capture: {cap_seq} ({cap_pos}, {info['capture_len']} bp, "
@@ -149,7 +165,8 @@ def main():
         'allow_indels': args.allow_indels,
         'max_indels': args.max_indels,
         'indel_max_substitutions': args.indel_max_substitutions,
-        'construct_barcode_captures': args.construct_barcode_captures,
+        'slot_rule': args.slot_rule,
+        'slot_tiers': slot_tiers,
     })
     features = ref_data.pop('features')
 
@@ -168,7 +185,8 @@ def main():
             'max_n': args.max_n,
             'indels': (f'up to {args.max_indels} with up to {args.indel_max_substitutions} '
                        'substitutions' if args.allow_indels else 'off'),
-            'construct_barcode_captures': ','.join(sorted(args.construct_barcode_captures or [])) or 'off',
+            'slots': '; '.join(slot_lines),
+            'slot_rule': slot_rule_text,
         }
         write_outputs(os.path.join(args.output_dir, lib_id), counts, raw_records, stats,
                       features, max_sub, params)

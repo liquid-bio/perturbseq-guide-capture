@@ -1,5 +1,5 @@
 """End-to-end runs on a synthetic dual-spacer library with known truth, for
-every chemistry, with the plain read-count vote and with spacer priority."""
+every chemistry and every slot rule."""
 import csv
 import gzip
 import os
@@ -9,7 +9,6 @@ import sys
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CAPTURES = 'TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA'
 BARCODES = os.path.join('cellranger', 'lib', 'python', 'cellranger', 'barcodes')
 MATCHING = ['--max-n', '2', '--allow-indels', '--max-indels', '1',
             '--indel-max-substitutions', '2', '--workers', '2', '--chunk-size', '1000']
@@ -57,11 +56,16 @@ def library(request, tmp_path_factory):
     return d, chemistry, barcode_args
 
 
-@pytest.mark.parametrize('rule', ['vote', 'spacer_priority'])
+RULES = {'vote': ['--slot-rule', 'vote'],
+         'majority': [],
+         'priority': ['--slot-rule', 'priority', '--slot-priority', '2+3,1']}
+
+
+@pytest.mark.parametrize('rule', RULES)
 def test_counts_match_truth(library, rule):
     d, chemistry, barcode_args = library
     out = os.path.join(d, f'out_{rule}')
-    extra = ['--construct-barcode-captures', CAPTURES] if rule == 'spacer_priority' else []
+    extra = RULES[rule]
     subprocess.run([sys.executable, '-m', 'perturbseq_guide_capture',
                     '--feature-ref', os.path.join(d, 'feature_reference.csv'),
                     '--libraries', os.path.join(d, 'libraries.tsv'), '--output-dir', out,

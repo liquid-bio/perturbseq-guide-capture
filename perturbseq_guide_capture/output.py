@@ -74,8 +74,8 @@ def write_outputs(lib_dir, counts, raw_records, stats, features, max_sub, params
     lines += ['', '== UMIs ==']
     for k in umi_metrics[:-1]:
         lines.append(f'{k:<30}{stats.get(k, 0):>14,}')
-    lines.append(f"{'umis_spacer_priority_applied':<30}{stats['umis_spacer_priority_applied']:>14,}"
-                 f"  ({stats['umis_spacer_priority_changed']:,} differ from read-count vote)")
+    lines.append(f"{'umis_slot_rule_applied':<30}{stats['umis_slot_rule_applied']:>14,}"
+                 f"  ({stats['umis_slot_rule_changed']:,} differ from read-count vote)")
     lines.append(f"{'runtime_seconds':<30}{stats['runtime_seconds']:>14}")
     with open(os.path.join(lib_dir, 'summary.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
