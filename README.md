@@ -84,7 +84,7 @@ python perturbseq_guide_capture.py \
 | `--barcode-whitelist` / `--barcode-translation` | – | Barcode files given directly; override `--cellranger` |
 | `--umi-length` | from `--chemistry` | UMI length after the cell barcode |
 | `--cell-barcode-min-confidence` | `0.975` | Posterior confidence needed to correct a cell barcode (Cell Ranger default) |
-| `--capture-mismatches` | `10%` | Mismatches allowed in the capture sequence; an integer or a percentage of its length (rounded, at least 1) |
+| `--capture-mismatches` | `10%` | Mismatches allowed in the capture sequence; an integer, or a percentage of its length rounded half up (10% of 15 bp = 2, 10% of 23 bp = 2, 0% = 0) |
 | `--protospacer-mismatches` | `10%` | Mismatches allowed in the protospacer, same format |
 | `--max-n` | `0` | N bases allowed in the capture or protospacer region; each N is expanded to A/C/G/T |
 | `--allow-indels` | off | Enable the edlib fallback for protospacers with insertions or deletions |

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mismatch thresholds are respected exactly.
 
+0. Percentages are rounded half up, with no minimum (0% = 0).
 1. Capture search finds every capture with exactly --capture-mismatches
    mismatches, also above 2 (where 3-segment pigeonhole seeds are not enough).
 2. With --allow-indels, an indel-free fallback hit may not exceed
@@ -14,6 +15,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import perturbseq_guide_capture as p  # noqa: E402
 
 rng = random.Random(1)
+
+for arg, length, want in [('0%', 23, 0), ('10%', 15, 2), ('10%', 23, 2), ('10%', 25, 3),
+                          ('5%', 10, 1), ('12.5%', 20, 3), ('0', 15, 0), ('2', 23, 2)]:
+    assert p.parse_mm_arg(arg, length) == want, (arg, length, p.parse_mm_arg(arg, length))
+print('percentage rounding: ok')
 
 
 def rand_seq(n):

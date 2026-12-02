@@ -37,6 +37,7 @@ import re
 import sys
 import time
 from collections import defaultdict, namedtuple
+from decimal import ROUND_HALF_UP, Decimal
 
 
 # Install with `pip install edlib` when indel matching is used.
@@ -188,15 +189,15 @@ def hamming_distance(s1, s2):
 
 def parse_mm_arg(arg, seq_len):
     """Parse mismatch argument: integer or percentage string.
-    
-    Percentage is converted as max(1, round(len * pct / 100)).
+
+    A percentage is converted to len * pct / 100 rounded half up to an
+    integer, so 0% is 0 and 10% of 15 bp is 2.
     """
     arg = str(arg).strip()
     if arg.endswith('%'):
-        pct = float(arg[:-1])
-        return max(1, round(seq_len * pct / 100))
-    else:
-        return max(0, int(arg))
+        mm = Decimal(seq_len) * Decimal(arg[:-1]) / 100
+        return int(mm.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    return max(0, int(arg))
 
 
 def max_mismatch_allowed(seq_len, mm_arg='10%'):
