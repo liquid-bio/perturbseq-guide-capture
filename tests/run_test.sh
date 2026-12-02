@@ -27,6 +27,13 @@ WL=cellranger/lib/python/cellranger/barcodes/3M-february-2018_TRU.txt.gz
 run_case SC3Pv3 SC3Pv3 12 translation --cellranger "$PWD/data/SC3Pv3/cellranger"
 # GEM-X 5' v3: polyA barcodes, no translation
 run_case SC5Pv3 SC5Pv3 12 no-translation --barcode-whitelist "$PWD/data/SC5Pv3/$WL"
-# 3' v2: 10 bp UMI, no translation
+TR=cellranger/lib/python/cellranger/barcodes/translation/3M-february-2018_NXT.txt.gz
+# 3' v3 LT and GEM-X 3' v4: CS1 barcodes, files given directly
+run_case SC3Pv3LT SC3Pv3LT 12 translation \
+    --barcode-whitelist "$PWD/data/SC3Pv3LT/$WL" --barcode-translation "$PWD/data/SC3Pv3LT/$TR"
+run_case SC3Pv4 SC3Pv4 12 translation \
+    --barcode-whitelist "$PWD/data/SC3Pv4/$WL" --barcode-translation "$PWD/data/SC3Pv4/$TR"
+# 5' v1/v2 and 3' v2: 10 bp UMI, no translation
+run_case SC5P SC5P 10 no-translation --barcode-whitelist "$PWD/data/SC5P/$WL"
 run_case SC3Pv2 SC3Pv2 10 no-translation --barcode-whitelist "$PWD/data/SC3Pv2/$WL"
 echo "All tests passed."

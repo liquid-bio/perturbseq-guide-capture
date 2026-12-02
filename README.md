@@ -25,12 +25,14 @@ pip install -r requirements.txt
 
 | `--chemistry` | 10x kit | UMI | Whitelist | CS1 → polyA translation | Tested on |
 |---|---|---:|---|---|---|
-| `SC3Pv2` | 3′ v2 | 10 | `737K-august-2016` | – | synthetic data |
-| `SC3Pv3` (default) | 3′ v3, v3.1, v3 HT | 12 | `3M-february-2018` | yes | real and synthetic data |
-| `SC3Pv3LT` | 3′ v3 LT | 12 | `9K-LT-march-2021` | yes | – |
-| `SC3Pv4` | GEM-X 3′ v4 | 12 | `3M-3pgex-may-2023` | yes | – |
-| `SC5P` | 5′ v1, v2, HT | 10 | `737K-august-2016` | – | – |
-| `SC5Pv3` | GEM-X 5′ v3 | 12 | `3M-5pgex-jan-2023` | – | synthetic data |
+| `SC3Pv2` | 3′ v2 | 10 | `737K-august-2016` | – | synthetic |
+| `SC3Pv3` (default) | 3′ v3, v3.1, v3 HT | 12 | `3M-february-2018` | yes | real and synthetic |
+| `SC3Pv3LT` | 3′ v3 LT | 12 | `9K-LT-march-2021` | yes | synthetic |
+| `SC3Pv4` | GEM-X 3′ v4 | 12 | `3M-3pgex-may-2023` | yes | synthetic |
+| `SC5P` | 5′ v1, v2, HT | 10 | `737K-august-2016` | – | synthetic |
+| `SC5Pv3` | GEM-X 5′ v3 | 12 | `3M-5pgex-jan-2023` | – | synthetic |
+
+"Synthetic" means simulated reads with known truth (see Tests). For every chemistry, the barcode files shipped with Cell Ranger 10.0 were also checked to load and translate correctly. Only `SC3Pv3` has been run on real sequencing data.
 
 R1 must start with the 16 bp cell barcode followed by the UMI. On 3′ kits, guides captured by capture sequence 1 (CS1) carry a different cell barcode from the polyA-captured mRNA of the same bead. CRISPR Guide Capture libraries are therefore corrected against the CS1 barcode list and translated to the polyA barcode, so their barcodes match the gene expression library. On 5′ kits, guides are captured by the template switch oligo with the same barcode as mRNA, and no translation is used. Feature barcoding with Flex (fixed RNA profiling) uses probe barcodes and is not supported.
 
@@ -57,7 +59,7 @@ CRISPR	CRISPR Guide Capture	CRISPR_L001_R1.fastq.gz	CRISPR_L001_R2.fastq.gz
 CRISPR	CRISPR Guide Capture	CRISPR_L002_R1.fastq.gz	CRISPR_L002_R2.fastq.gz
 ```
 
-**Cell barcodes**: give `--cellranger /path/to/cellranger` to use the whitelist and translation table shipped with Cell Ranger (7.x and 10.x file names are both recognized). Alternatively, give the files with `--barcode-whitelist` and `--barcode-translation` (plain or gzipped). The translation table has two tab-separated columns in either order; the column that overlaps the whitelist is taken as the polyA side.
+**Cell barcodes**: give `--cellranger /path/to/cellranger` to use the whitelist and translation table shipped with Cell Ranger (7.x and 10.x file names are both recognized). Alternatively, give the files with `--barcode-whitelist` and `--barcode-translation` (plain or gzipped). The translation table has two tab-separated columns in either order; the column that overlaps the whitelist more is taken as the polyA side. The 3′ v3 LT whitelist already contains both barcode forms and its translation table lists every pair in both directions, so each barcode is simply replaced by its partner.
 
 ## Usage
 
@@ -124,11 +126,15 @@ Read ends where a capture sequence was found but no feature was assigned are cou
 
 ## Tests
 
-`tests/run_test.sh` builds a synthetic dual-spacer library (60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs). The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The script runs it for `SC3Pv3` (with CS1 translation, barcode files found through `--cellranger`), `SC5Pv3` (no translation) and `SC3Pv2` (10 bp UMI). Each chemistry is run with and without `--construct-barcode-captures`, and counts and MTX are checked exactly against the known truth.
+`tests/run_test.sh` builds a synthetic dual-spacer library (60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs). The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The script runs it for all six chemistries: `SC3Pv3` (CS1 translation, barcode files found through `--cellranger`), `SC3Pv3LT` and `SC3Pv4` (CS1 translation, files given directly), `SC5Pv3` (no translation), and `SC5P` and `SC3Pv2` (10 bp UMI, no translation). Each chemistry is run with and without `--construct-barcode-captures`, and counts and MTX are checked exactly against the known truth.
 
 ```bash
 PYTHON=python3 bash tests/run_test.sh
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 ## Limitations
 
