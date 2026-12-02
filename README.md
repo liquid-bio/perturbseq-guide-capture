@@ -4,7 +4,7 @@ Count CRISPR guide UMIs per cell from 10x Genomics single-cell CRISPR screen FAS
 
 > **Work in progress.** This tool is under active development, and options and output formats may still change. Bug reports, questions and suggestions are very welcome; please open an issue.
 
-`perturbseq_guide_capture.py` replaces the guide capture step of Cell Ranger. It reads R1/R2 FASTQ pairs and a Cell Ranger feature reference, and writes per-cell, per-guide UMI counts as a CSV table and as a 10x-format matrix. Guide calling (deciding which cells carry which guide) is left to downstream tools.
+`perturbseq-guide-capture` replaces the guide capture step of Cell Ranger. It reads R1/R2 FASTQ pairs and a Cell Ranger feature reference, and writes per-cell, per-guide UMI counts as a CSV table and as a 10x-format matrix. Guide calling (deciding which cells carry which guide) is left to downstream tools.
 
 Cell Ranger looks for each feature on one read only, with one capture pattern per feature and near-exact matching. Libraries where guide sequences appear on both reads or after several different capture sequences, or with sequencing errors near the protospacer, lose many guide reads. perturbseq-guide-capture keeps Cell Ranger's cell barcode correction and UMI collapsing but loosens these limits:
 
@@ -15,11 +15,15 @@ Cell Ranger looks for each feature on one read only, with one capture pattern pe
 
 ## Installation
 
-Python 3 (tested with 3.12), standard library only. `edlib` is needed for `--allow-indels`:
+Python ≥ 3.9 (tested with 3.12). The only dependency is [edlib](https://github.com/Martinsos/edlib).
 
 ```bash
-pip install -r requirements.txt
+pip install git+https://github.com/liquid-bio/perturbseq-guide-capture
+# or, from a clone:
+pip install .
 ```
+
+This installs the `perturbseq-guide-capture` command; `python -m perturbseq_guide_capture` works the same way.
 
 ## Supported chemistries
 
@@ -66,7 +70,7 @@ CRISPR	CRISPR Guide Capture	CRISPR_L002_R1.fastq.gz	CRISPR_L002_R2.fastq.gz
 ## Usage
 
 ```bash
-python perturbseq_guide_capture.py \
+perturbseq-guide-capture \
   --feature-ref feature_reference.csv \
   --libraries libraries.tsv \
   --output-dir out \
@@ -126,17 +130,31 @@ One directory per library, `<output-dir>/<library_id>/`:
 
 Read ends where a capture sequence was found but no feature was assigned are counted as `no_match` (no candidate within the thresholds) or `ambiguous` (tied candidates). Many `no_match` suggests the thresholds are too strict; many `ambiguous`, too loose.
 
+## Code layout
+
+| Module | Content |
+|---|---|
+| `cli.py` | Command-line options and `main` |
+| `chemistry.py` | Chemistry presets, Cell Ranger barcode file lookup |
+| `reference.py` | Feature reference parsing and lookup tables |
+| `barcodes.py` | Whitelist, CS1 → polyA translation, cell barcode correction |
+| `fastq.py` | FASTQ pairs and the library table |
+| `capture.py` | Capture sequence search |
+| `matching.py` | Protospacer matching and the indel alignment |
+| `umi.py` | Per-UMI vote and spacer priority |
+| `pipeline.py` | Chunking, worker processes, one library end to end |
+| `output.py` | Output files |
+
 ## Tests
 
-`tests/run_test.sh` builds a synthetic dual-spacer library (60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs). The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The script runs it for all six chemistries: `SC3Pv3` (CS1 translation, barcode files found through `--cellranger`), `SC3Pv3LT` and `SC3Pv4` (CS1 translation, files given directly), `SC5Pv3` (no translation), and `SC5P` and `SC3Pv2` (10 bp UMI, no translation). Each chemistry is run with and without `--construct-barcode-captures`, and counts and MTX are checked exactly against the known truth.
-
-`tests/test_alignment.py` compares the indel alignment with exhaustive enumeration of all alignments on random reads. `tests/test_thresholds.py` checks that mismatch thresholds are applied exactly: capture sequences with exactly `--capture-mismatches` mismatches are always found, also above 2. An indel-free hit is never accepted beyond `--protospacer-mismatches`.
-
 ```bash
-PYTHON=python3 bash tests/run_test.sh
-python3 tests/test_thresholds.py
-python3 tests/test_alignment.py
+pip install ".[test]"
+pytest
 ```
+
+- `tests/test_end_to_end.py` builds a synthetic dual-spacer library: 60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs. The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The test runs the command on this library for all six chemistries, with and without `--construct-barcode-captures`, and checks the counts and the MTX exactly against the known truth. `SC3Pv3` finds its barcode files through `--cellranger`; the other chemistries get them directly.
+- `tests/test_alignment.py` compares the indel alignment with exhaustive enumeration of all alignments on random reads.
+- `tests/test_thresholds.py` checks that mismatch thresholds are applied exactly. Capture sequences with exactly `--capture-mismatches` mismatches are always found, also above 2. An indel-free hit is never accepted beyond `--protospacer-mismatches`. Percentages are rounded half up.
 
 ## License
 

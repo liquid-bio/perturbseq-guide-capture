@@ -1,76 +1,66 @@
-#!/usr/bin/env python3
-"""Mismatch thresholds are respected exactly.
-
-0. Percentages are rounded half up, with no minimum (0% = 0).
-1. Capture search finds every capture with exactly --capture-mismatches
-   mismatches, also above 2 (where 3-segment pigeonhole seeds are not enough).
-2. With --allow-indels, a read with only substitutions may not exceed
-   --protospacer-mismatches even if --indel-max-substitutions is larger,
-   neither directly nor by adding a phantom indel; a real 1 bp deletion with
-   2 substitutions still matches.
-"""
-import os
+"""Mismatch thresholds are applied exactly."""
 import random
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-import perturbseq_guide_capture as p  # noqa: E402
+import pytest
 
-rng = random.Random(1)
+from perturbseq_guide_capture.capture import find_capture_with_mismatches
+from perturbseq_guide_capture.matching import match_grna_with_mismatches
+from perturbseq_guide_capture.reference import build_capture_lookup, build_grna_mismatch_lookup
+from perturbseq_guide_capture.sequtils import parse_mm_arg
 
-for arg, length, want in [('0%', 23, 0), ('10%', 15, 2), ('10%', 23, 2), ('10%', 25, 3),
-                          ('5%', 10, 1), ('12.5%', 20, 3), ('0', 15, 0), ('2', 23, 2)]:
-    assert p.parse_mm_arg(arg, length) == want, (arg, length, p.parse_mm_arg(arg, length))
-print('percentage rounding: ok')
+CAPTURE = 'TAATTTCTACTCTTGTAGAT'
 
 
-def rand_seq(n):
+def rand_seq(rng, n):
     return ''.join(rng.choice('ACGT') for _ in range(n))
 
 
-def mutate(s, positions):
+def mutate(rng, s, positions):
     s = list(s)
     for i in positions:
         s[i] = rng.choice([b for b in 'ACGT' if b != s[i]])
     return ''.join(s)
 
 
-capture = 'TAATTTCTACTCTTGTAGAT'
-for max_mm in (1, 2, 3, 4):
-    info = {'capture_seq': capture, 'capture_pos': 'back', 'capture_len': len(capture),
-            'capture_max_mm': max_mm, 'capture_lookup': p.build_capture_lookup(capture, max_mm),
-            'lookups': {'seq_len': 23}}
-    found = too_many = 0
-    for _ in range(300):
-        pos = rng.sample(range(len(capture)), max_mm)
-        hit = p.find_capture_with_mismatches(rand_seq(10) + mutate(capture, pos) + rand_seq(40), info)
-        found += hit is not None and hit.mm == max_mm
-        pos = rng.sample(range(len(capture)), max_mm + 1)
-        too_many += p.find_capture_with_mismatches(
-            rand_seq(10) + mutate(capture, pos) + rand_seq(40), info) is not None
-    print(f'capture, max {max_mm} mismatches: found {found}/300 at the limit, '
-          f'{too_many}/300 accepted above it (random flank may create a chance hit)')
-    assert found == 300
+@pytest.mark.parametrize('arg, length, want', [
+    ('0%', 23, 0), ('10%', 15, 2), ('10%', 23, 2), ('10%', 25, 3),
+    ('5%', 10, 1), ('12.5%', 20, 3), ('0', 15, 0), ('2', 23, 2)])
+def test_percentages_round_half_up_without_minimum(arg, length, want):
+    assert parse_mm_arg(arg, length) == want
 
-refs = {}
-for i in range(50):
-    s = rand_seq(23)
-    refs[s] = (f'g{i}', f'G{i}', s, '', '')
-lookups = p.build_grna_mismatch_lookup(refs)
-seq = next(iter(refs))
-for max_mm in (1, 2):
+
+@pytest.mark.parametrize('max_mm', [1, 2, 3, 4])
+def test_capture_found_at_the_mismatch_limit(max_mm):
+    """Also above 2 mismatches, where 3-segment pigeonhole seeds are not enough."""
+    rng = random.Random(max_mm)
+    info = {'capture_seq': CAPTURE, 'capture_pos': 'back', 'capture_len': len(CAPTURE),
+            'capture_max_mm': max_mm, 'capture_lookup': build_capture_lookup(CAPTURE, max_mm),
+            'lookups': {'seq_len': 23}}
+    for _ in range(300):
+        read = rand_seq(rng, 10) + mutate(rng, CAPTURE, rng.sample(range(len(CAPTURE)), max_mm)) + rand_seq(rng, 40)
+        hit = find_capture_with_mismatches(read, info)
+        assert hit is not None and hit.mm == max_mm
+
+
+@pytest.mark.parametrize('max_mm', [1, 2])
+def test_substitutions_respect_protospacer_limit(max_mm):
+    """A substitution-only read may not exceed --protospacer-mismatches, also not by
+    adding a phantom indel; a real 1 bp deletion with 2 substitutions still matches."""
+    rng = random.Random(10 + max_mm)
+    refs = {}
+    for i in range(50):
+        s = rand_seq(rng, 23)
+        refs[s] = (f'g{i}', f'G{i}', s, '', '')
+    lookups = build_grna_mismatch_lookup(refs)
     lookups['max_mm'] = max_mm
-    obs = mutate(seq, rng.sample(range(23), 2))
-    best, _, reason = p.match_grna_with_mismatches(
-        obs, None, candidate_window=obs + rand_seq(2), lookups=lookups,
-        allow_indel=True, max_indel=1, indel_sub_mm=2, capture_pos='back')
-    print(f'protospacer, 2 substitutions, max {max_mm}: {reason}')
+    seq = next(iter(refs))
+    args = dict(lookups=lookups, allow_indel=True, max_indel=1, indel_sub_mm=2, capture_pos='back')
+
+    obs = mutate(rng, seq, rng.sample(range(23), 2))
+    best, _, _ = match_grna_with_mismatches(obs, None, candidate_window=obs + rand_seq(rng, 2), **args)
     assert (best is not None) == (max_mm >= 2)
+
     pos = sorted(rng.sample(range(3, 20), 3))
-    obs = mutate(seq[:pos[0]] + seq[pos[0] + 1:], pos[1:])  # 1 bp deletion + 2 substitutions
-    best, _, reason = p.match_grna_with_mismatches(
-        obs[:23], None, candidate_window=obs + rand_seq(3), lookups=lookups,
-        allow_indel=True, max_indel=1, indel_sub_mm=2, capture_pos='back')
-    print(f'protospacer, 1 deletion + 2 substitutions, max {max_mm}: {reason}', best and best[1:3])
+    obs = mutate(rng, seq[:pos[0]] + seq[pos[0] + 1:], pos[1:])
+    best, _, _ = match_grna_with_mismatches(obs[:23], None, candidate_window=obs + rand_seq(rng, 3), **args)
     assert best is not None and best[2] == 1
-print('Threshold tests passed.')
