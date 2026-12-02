@@ -2,6 +2,8 @@
 
 Count CRISPR guide UMIs per cell from 10x Genomics single-cell CRISPR screen FASTQs.
 
+> **Work in progress.** This tool is under active development, and options and output formats may still change. Bug reports, questions and suggestions are very welcome; please open an issue.
+
 `perturbseq_guide_capture.py` replaces the guide capture step of Cell Ranger. It reads R1/R2 FASTQ pairs and a Cell Ranger feature reference, and writes per-cell, per-guide UMI counts as a CSV table and as a 10x-format matrix. Guide calling (deciding which cells carry which guide) is left to downstream tools.
 
 Cell Ranger looks for each feature on one read only, with one capture pattern per feature and near-exact matching. Libraries where guide sequences appear on both reads or after several different capture sequences, or with sequencing errors near the protospacer, lose many guide reads. perturbseq-guide-capture keeps Cell Ranger's cell barcode correction and UMI collapsing but loosens these limits:
@@ -128,8 +130,11 @@ Read ends where a capture sequence was found but no feature was assigned are cou
 
 `tests/run_test.sh` builds a synthetic dual-spacer library (60 cells, 24 constructs, about 2,600 read pairs in two FASTQ pairs). The reads include substitutions, 1 bp deletions, cell barcode errors, junk reads and chimeric UMIs. The script runs it for all six chemistries: `SC3Pv3` (CS1 translation, barcode files found through `--cellranger`), `SC3Pv3LT` and `SC3Pv4` (CS1 translation, files given directly), `SC5Pv3` (no translation), and `SC5P` and `SC3Pv2` (10 bp UMI, no translation). Each chemistry is run with and without `--construct-barcode-captures`, and counts and MTX are checked exactly against the known truth.
 
+`tests/test_thresholds.py` checks that mismatch thresholds are applied exactly: capture sequences with exactly `--capture-mismatches` mismatches are always found, also above 2. An indel-free hit is never accepted beyond `--protospacer-mismatches`.
+
 ```bash
 PYTHON=python3 bash tests/run_test.sh
+python3 tests/test_thresholds.py
 ```
 
 ## License

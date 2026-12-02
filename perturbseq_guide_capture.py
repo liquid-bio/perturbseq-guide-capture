@@ -573,38 +573,44 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
                     return CaptureMatch(pos, actual_mm, 0, grna_start)
                 start = pos + 1
 
-    # Step 2: 2-mm bucketed search using pigeonhole principle
-    #
-    if max_mm >= 2 and cap_len >= 9:
+    # Step 2: search with >= 2 mismatches. The 3-segment pigeonhole seeds only
+    # guarantee a clean segment for <= 2 mismatches, so larger thresholds (or
+    # captures shorter than 9 bp) scan every position instead.
+    if max_mm >= 2:
         best_pos = -1
         best_mm = max_mm + 1
-        checked = set()
-        slices = lookup['slices']
-        buckets = lookup['buckets']
-        for idx, (slice_start, slice_end) in enumerate(slices):
-            bucket = buckets[idx]
-            for substr, positions_in_capture in bucket.items():
-                start = 0
-                while True:
-                    pos = seq.find(substr, start)
-                    if pos == -1:
-                        break
-                    for cap_offset in positions_in_capture:
-                        candidate_pos = pos - cap_offset
-                        if candidate_pos in checked:
-                            continue
-                        if candidate_pos < 0 or candidate_pos + cap_len > seq_len:
-                            continue
-                        checked.add(candidate_pos)
-                        window = seq[candidate_pos:candidate_pos + cap_len]
-                        mm = hamming_distance(window, capture_seq)
-                        if mm < best_mm and mm <= max_mm:
-                            # Check N limit only for promising candidates
-                            n_in_window = count_n_bases(window)
-                            if n_in_window <= max_n_bases:
-                                best_pos = candidate_pos
-                                best_mm = mm
-                    start = pos + 1
+
+        def consider(candidate_pos):
+            nonlocal best_pos, best_mm
+            window = seq[candidate_pos:candidate_pos + cap_len]
+            mm = hamming_distance(window, capture_seq)
+            if mm < best_mm and mm <= max_mm:
+                # Check N limit only for promising candidates
+                if count_n_bases(window) <= max_n_bases:
+                    best_pos = candidate_pos
+                    best_mm = mm
+
+        if max_mm > 2 or cap_len < 9:
+            for candidate_pos in range(seq_len - cap_len + 1):
+                consider(candidate_pos)
+        else:
+            checked = set()
+            for bucket in lookup['buckets']:
+                for substr, positions_in_capture in bucket.items():
+                    start = 0
+                    while True:
+                        pos = seq.find(substr, start)
+                        if pos == -1:
+                            break
+                        for cap_offset in positions_in_capture:
+                            candidate_pos = pos - cap_offset
+                            if candidate_pos in checked:
+                                continue
+                            if candidate_pos < 0 or candidate_pos + cap_len > seq_len:
+                                continue
+                            checked.add(candidate_pos)
+                            consider(candidate_pos)
+                        start = pos + 1
         if best_pos != -1:
             if capture_pos == 'back':
                 grna_start = best_pos + cap_len
@@ -808,6 +814,10 @@ def match_grna_with_mismatches(
                 if key not in seen_edlib_keys:
                     seen_edlib_keys.add(key)
                     edlib_matches.append((value, mm, indel, candidate_window))
+
+    # An indel-free fallback hit must still respect the substitution threshold;
+    # --indel-max-substitutions applies only to hits that contain an indel.
+    edlib_matches = [x for x in edlib_matches if x[2] > 0 or x[1] <= max_mm]
 
     # Within true fallback, fewer indels are preferred before substitutions.
     return _resolve_matches(edlib_matches, lambda x: (x[2], x[1]))
