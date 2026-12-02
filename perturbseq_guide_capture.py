@@ -260,17 +260,12 @@ def _parse_pattern_position(raw_pattern):
     """
     pattern = raw_pattern.replace(' ', '').replace('\t', '').upper()
     bc_tag = '(BC)'
+    if pattern.count(bc_tag) != 1 or not (pattern.startswith(bc_tag) or pattern.endswith(bc_tag)):
+        raise ValueError(f'pattern {raw_pattern} is not supported: it must contain one (BC), '
+                         'at its start or end')
     if pattern.startswith(bc_tag):
-        capture_seq = pattern[len(bc_tag):]
-        capture_pos = 'front'
-    elif pattern.endswith(bc_tag):
-        capture_seq = pattern[:-len(bc_tag)]
-        capture_pos = 'back'
-    else:
-        # Fallback: assume back (legacy style)
-        capture_seq = pattern.replace('(BC)', '').replace('(bc)', '')
-        capture_pos = 'back'
-    return capture_seq, capture_pos
+        return pattern[len(bc_tag):], 'front'
+    return pattern[:-len(bc_tag)], 'back'
 
 
 def build_capture_lookup(capture_seq, max_mm):
@@ -539,7 +534,7 @@ CaptureMatch = namedtuple('CaptureMatch', ['pos', 'mm', 'indel', 'grna_start'])
 
 
 def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
-                                 allow_indel=False):
+                                 allow_indel=False, max_indel=1):
     """Search the capture sequence in seq, allowing substitutions only.
 
     Returns CaptureMatch(pos, mm, indel_count, grna_start) for the position
@@ -553,7 +548,7 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
     lookup = capture_info['capture_lookup']
     seq_len = len(seq)
     grna_len = capture_info['lookups']['seq_len']
-    min_grna_len = grna_len - 1 if allow_indel else grna_len
+    min_grna_len = grna_len - max_indel if allow_indel else grna_len
 
     if seq_len < cap_len:
         return None
@@ -564,21 +559,6 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
             grna_start = pos + cap_len
             return grna_start if grna_start + min_grna_len <= seq_len else None
         return pos - grna_len if pos >= min_grna_len else None
-
-    # Reads with N: scan every position, N matching any base.
-    if max_n_bases > 0 and 'N' in seq:
-        best = None
-        for pos in range(seq_len - cap_len + 1):
-            window = seq[pos:pos + cap_len]
-            n_count = count_n_bases(window)
-            if n_count > max_n_bases:
-                continue
-            mm = sum(a != b and a != 'N' for a, b in zip(window, capture_seq))
-            if mm <= max_mm and (best is None or mm < best[1]):
-                grna_start = grna_start_if_room(pos)
-                if grna_start is not None:
-                    best = (pos, mm, grna_start)
-        return None if best is None else CaptureMatch(best[0], best[1], 0, best[2])
 
     # Step 1: exact and 1-mismatch variants, fewest mismatches first.
     by_mm = defaultdict(list)
@@ -635,6 +615,21 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
                         start = pos + 1
         if best is not None:
             return CaptureMatch(best[0], best[1], 0, best[2])
+
+    # Reads with N and no hit above: scan every position, N matching any base.
+    if max_n_bases > 0 and 'N' in seq:
+        best = None
+        for pos in range(seq_len - cap_len + 1):
+            window = seq[pos:pos + cap_len]
+            n_count = count_n_bases(window)
+            if n_count > max_n_bases:
+                continue
+            mm = sum(a != b and a != 'N' for a, b in zip(window, capture_seq))
+            if mm <= max_mm and (best is None or mm < best[1]):
+                grna_start = grna_start_if_room(pos)
+                if grna_start is not None:
+                    best = (pos, mm, grna_start)
+        return None if best is None else CaptureMatch(best[0], best[1], 0, best[2])
 
     return None
 
@@ -715,8 +710,11 @@ def anchored_alignment_subs(reference, window, capture_pos, max_indel):
 
     The alignment is anchored at the capture-adjacent end of the window:
     window bases skipped there are insertions. The far end is free, because
-    the window extends past the protospacer into unrelated read sequence.
-    N in the window matches any base.
+    the window extends past the protospacer into unrelated read sequence, but
+    the last reference base must be aligned to a read base: a deletion there
+    would only stand in for a substitution. The exception is a window shorter
+    than the reference (the read ends inside the protospacer), where the
+    remaining reference bases count as deletions. N in the window matches any base.
     """
     if capture_pos == 'front':
         reference, window = reference[::-1], window[::-1]
@@ -739,7 +737,10 @@ def anchored_alignment_subs(reference, window, capture_pos, max_indel):
                 if k and j:
                     v = min(v, prev[i][j - 1])      # extra base inserted in the read
                 row[j] = v
-        best.append(min(cur[m]))
+        last = cur[m - 1]
+        ends = [last[j - 1] + (reference[m - 1] != window[j - 1] and window[j - 1] != 'N')
+                for j in range(1, n + 1)]
+        best.append(min(ends + ([cur[m][n]] if n < m else [])))
         prev = cur
     return best
 
@@ -888,7 +889,7 @@ def _process_one_read(read_seq, read_quals, capture_infos, max_n_bases,
     for cap_key, cap_info in capture_infos.items():
         cap_match = find_capture_with_mismatches(
             read_seq, cap_info, max_n_bases=max_n_bases,
-            allow_indel=allow_indel and max_indel > 0
+            allow_indel=allow_indel and max_indel > 0, max_indel=max_indel
         )
         if cap_match is not None:
             all_capture_matches.append((cap_key, cap_info, cap_match))
@@ -1205,7 +1206,7 @@ def _read_chunks(read_pairs, chunk_size, lib_id):
             while True:
                 r1_lines = [f1.readline() for _ in range(4)]
                 r2_lines = [f2.readline() for _ in range(4)]
-                if not r1_lines[0] and not r2_lines[0]:
+                if not r1_lines[0].strip() and not r2_lines[0].strip():
                     break
                 if not (r1_lines[3] and r2_lines[3]):
                     sys.exit(f'ERROR: {r1_path} and {r2_path} have different numbers of reads, '
