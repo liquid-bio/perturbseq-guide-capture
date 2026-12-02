@@ -362,6 +362,7 @@ def load_reference(ref_csv, pattern_mm_arg='10%', sequence_mm_arg='10%'):
     # Intermediate structure: capture_groups[(read, capture_seq, capture_pos)] = grna_map
     capture_groups = defaultdict(dict)
     features = {}
+    skipped_types = defaultdict(int)
 
     with open(ref_csv, 'r', newline='', encoding='utf-8') as f:
         reader = csv.DictReader(f)
@@ -376,16 +377,31 @@ def load_reference(ref_csv, pattern_mm_arg='10%', sequence_mm_arg='10%'):
 
             if read not in ('R1', 'R2') or not sequence or not gid:
                 continue
+            feature_type = row.get('feature_type', CRISPR_TYPE).strip()
+            if feature_type != CRISPR_TYPE:
+                skipped_types[feature_type] += 1
+                continue
 
             capture_seq, capture_pos = _parse_pattern_position(raw_pattern)
             if not capture_seq:
                 continue
+            if set(capture_seq) - set('ACGT'):
+                raise ValueError(f'feature {gid}: pattern {raw_pattern} is not supported; '
+                                 'patterns must be (BC) plus an A/C/G/T capture sequence '
+                                 '(no N, ^ or other symbols)')
 
             key = (read, capture_seq, capture_pos)
             value = (gid, gname, sequence, target_gene_id, target_gene_name)
+            previous = capture_groups[key].get(sequence)
+            if previous is not None and previous[1] != gname:
+                raise ValueError(f'features {previous[0]} ({previous[1]}) and {gid} ({gname}) '
+                                 f'have the same sequence {sequence} under pattern {raw_pattern}')
             capture_groups[key][sequence] = value
             features.setdefault(gname, (gname, target_gene_id, target_gene_name))
 
+    for feature_type, n in skipped_types.items():
+        print(f'Skipping {n:,} feature reference rows of type "{feature_type}"',
+              file=sys.stderr, flush=True)
     if not capture_groups:
         raise ValueError('No valid capture sequences found in reference CSV.')
 
@@ -907,16 +923,20 @@ def _process_one_read(read_seq, read_quals, capture_infos, max_n_bases,
 
     # Retain the exact candidate for hash/bucket matching and make one
     # wide window for edlib, leaving max_indel bases of flank at each end.
+    # The window is clipped at the read end, as long as it can still hold a
+    # protospacer with max_indel deletions.
+    wide = seq_len + 2 * max_indel
     if capture_pos == 'back':
         start_20 = capture_end
-        start_wide = capture_end
+        start_wide, end_wide = capture_end, min(read_len, capture_end + wide)
     else:
         start_20 = capture_start - seq_len
-        start_wide = capture_start - (seq_len + 2 * max_indel)
+        start_wide, end_wide = max(0, capture_start - wide), capture_start
     candidate_20, candidate_quals_20 = _slice_candidate(start_20, seq_len)
-    candidate_window, candidate_window_quals = _slice_candidate(
-        start_wide, seq_len + 2 * max_indel
-    )
+    candidate_window, candidate_window_quals = None, None
+    if end_wide - start_wide >= seq_len - max_indel:
+        candidate_window = read_seq[start_wide:end_wide]
+        candidate_window_quals = read_quals[start_wide:end_wide] if read_quals else None
     best_match, all_matches, grna_reason = match_grna_with_mismatches(
         candidate_20, candidate_quals_20,
         candidate_window=candidate_window, candidate_window_quals=candidate_window_quals,
