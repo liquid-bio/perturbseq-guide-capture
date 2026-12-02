@@ -4,8 +4,10 @@
 0. Percentages are rounded half up, with no minimum (0% = 0).
 1. Capture search finds every capture with exactly --capture-mismatches
    mismatches, also above 2 (where 3-segment pigeonhole seeds are not enough).
-2. With --allow-indels, an indel-free fallback hit may not exceed
-   --protospacer-mismatches even if --indel-max-substitutions is larger.
+2. With --allow-indels, a read with only substitutions may not exceed
+   --protospacer-mismatches even if --indel-max-substitutions is larger,
+   neither directly nor by adding a phantom indel; a real 1 bp deletion with
+   2 substitutions still matches.
 """
 import os
 import random
@@ -64,4 +66,11 @@ for max_mm in (1, 2):
         allow_indel=True, max_indel=1, indel_sub_mm=2, capture_pos='back')
     print(f'protospacer, 2 substitutions, max {max_mm}: {reason}')
     assert (best is not None) == (max_mm >= 2)
+    pos = sorted(rng.sample(range(3, 20), 3))
+    obs = mutate(seq[:pos[0]] + seq[pos[0] + 1:], pos[1:])  # 1 bp deletion + 2 substitutions
+    best, _, reason = p.match_grna_with_mismatches(
+        obs[:23], None, candidate_window=obs + rand_seq(3), lookups=lookups,
+        allow_indel=True, max_indel=1, indel_sub_mm=2, capture_pos='back')
+    print(f'protospacer, 1 deletion + 2 substitutions, max {max_mm}: {reason}', best and best[1:3])
+    assert best is not None and best[2] == 1
 print('Threshold tests passed.')

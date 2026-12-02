@@ -33,7 +33,6 @@ import csv
 import gzip
 import multiprocessing as mp
 import os
-import re
 import sys
 import time
 from collections import defaultdict, namedtuple
@@ -413,6 +412,10 @@ def load_reference(ref_csv, pattern_mm_arg='10%', sequence_mm_arg='10%'):
     }
 
     for (read, capture_seq, capture_pos), grna_map in capture_groups.items():
+        lengths = {len(seq) for seq in grna_map}
+        if len(lengths) > 1:
+            raise ValueError(f'{read} pattern {capture_seq}: protospacers of different lengths '
+                             f'{sorted(lengths)}; use one capture pattern per protospacer length')
         capture_len = len(capture_seq)
         capture_max_mm = max_mismatch_allowed(capture_len, pattern_mm_arg)
         capture_lookup = build_capture_lookup(capture_seq, capture_max_mm)
@@ -537,10 +540,11 @@ CaptureMatch = namedtuple('CaptureMatch', ['pos', 'mm', 'indel', 'grna_start'])
 
 def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
                                  allow_indel=False):
-    """Search capture sequence in seq, allowing substitution mismatches only.
-    
-    capture_info contains 'seq', 'len', 'max_mm', 'lookup', 'capture_pos'.
-    Returns CaptureMatch(pos, mm, indel_count, grna_start) or None.
+    """Search the capture sequence in seq, allowing substitutions only.
+
+    Returns CaptureMatch(pos, mm, indel_count, grna_start) for the position
+    with the fewest mismatches that leaves room for the protospacer, or None.
+    N in the read matches any base, up to max_n_bases N per capture.
     """
     capture_seq = capture_info['capture_seq']
     capture_pos = capture_info['capture_pos']
@@ -554,12 +558,32 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
     if seq_len < cap_len:
         return None
 
-    # Step 1: substitution-only search with priority exact -> 1mm -> 2mm
-    #
+    def grna_start_if_room(pos):
+        """Protospacer start for a capture at pos, or None if the read is too short."""
+        if capture_pos == 'back':
+            grna_start = pos + cap_len
+            return grna_start if grna_start + min_grna_len <= seq_len else None
+        return pos - grna_len if pos >= min_grna_len else None
+
+    # Reads with N: scan every position, N matching any base.
+    if max_n_bases > 0 and 'N' in seq:
+        best = None
+        for pos in range(seq_len - cap_len + 1):
+            window = seq[pos:pos + cap_len]
+            n_count = count_n_bases(window)
+            if n_count > max_n_bases:
+                continue
+            mm = sum(a != b and a != 'N' for a, b in zip(window, capture_seq))
+            if mm <= max_mm and (best is None or mm < best[1]):
+                grna_start = grna_start_if_room(pos)
+                if grna_start is not None:
+                    best = (pos, mm, grna_start)
+        return None if best is None else CaptureMatch(best[0], best[1], 0, best[2])
+
+    # Step 1: exact and 1-mismatch variants, fewest mismatches first.
     by_mm = defaultdict(list)
     for variant, mm in lookup['variants'].items():
         by_mm[mm].append(variant)
-
     for mm in sorted(by_mm.keys()):
         for variant in by_mm[mm]:
             start = 0
@@ -567,45 +591,26 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
                 pos = seq.find(variant, start)
                 if pos == -1:
                     break
-                # Verify actual Hamming distance (handles N in seq)
-                actual_mm = hamming_distance(seq[pos:pos + cap_len], capture_seq)
-                if actual_mm <= mm:
-                    # Check N base limit in the matched region
-                    n_in_region = count_n_bases(seq[pos:pos + cap_len])
-                    if n_in_region > max_n_bases:
-                        start = pos + 1
-                        continue
-                    if capture_pos == 'back':
-                        grna_start = pos + cap_len
-                        has_enough_grna = grna_start + min_grna_len <= seq_len
-                    else:  # front
-                        grna_start = pos - grna_len
-                        has_enough_grna = pos >= min_grna_len
-                    if grna_start < 0 and not allow_indel:
-                        start = pos + 1
-                        continue
-                    if not has_enough_grna:
-                        start = pos + 1
-                        continue
-                    return CaptureMatch(pos, actual_mm, 0, grna_start)
+                grna_start = grna_start_if_room(pos)
+                if grna_start is not None:
+                    return CaptureMatch(pos, mm, 0, grna_start)
                 start = pos + 1
 
     # Step 2: search with >= 2 mismatches. The 3-segment pigeonhole seeds only
     # guarantee a clean segment for <= 2 mismatches, so larger thresholds (or
     # captures shorter than 9 bp) scan every position instead.
     if max_mm >= 2:
-        best_pos = -1
-        best_mm = max_mm + 1
+        best = None
 
         def consider(candidate_pos):
-            nonlocal best_pos, best_mm
+            nonlocal best
             window = seq[candidate_pos:candidate_pos + cap_len]
             mm = hamming_distance(window, capture_seq)
-            if mm < best_mm and mm <= max_mm:
-                # Check N limit only for promising candidates
-                if count_n_bases(window) <= max_n_bases:
-                    best_pos = candidate_pos
-                    best_mm = mm
+            if (mm <= max_mm and (best is None or mm < best[1])
+                    and count_n_bases(window) <= max_n_bases):
+                grna_start = grna_start_if_room(candidate_pos)
+                if grna_start is not None:
+                    best = (candidate_pos, mm, grna_start)
 
         if max_mm > 2 or cap_len < 9:
             for candidate_pos in range(seq_len - cap_len + 1):
@@ -628,15 +633,8 @@ def find_capture_with_mismatches(seq, capture_info, max_n_bases=0,
                             checked.add(candidate_pos)
                             consider(candidate_pos)
                         start = pos + 1
-        if best_pos != -1:
-            if capture_pos == 'back':
-                grna_start = best_pos + cap_len
-                has_enough_grna = grna_start + min_grna_len <= seq_len
-            else:
-                grna_start = best_pos - grna_len
-                has_enough_grna = best_pos >= min_grna_len
-            if has_enough_grna and (grna_start >= 0 or allow_indel):
-                return CaptureMatch(best_pos, best_mm, 0, grna_start)
+        if best is not None:
+            return CaptureMatch(best[0], best[1], 0, best[2])
 
     return None
 
@@ -707,75 +705,81 @@ def _collect_grna_substitution_candidates(candidate, lookups, max_dist):
     return matches
 
 
-def parse_cigar_ops(cigar):
-    """Parse an edlib CIGAR string into (substitutions, insertions, deletions)."""
-    substitutions = insertions = deletions = 0
-    for count, op in re.findall(r'(\d+)([=XIDM])', cigar or ''):
-        count = int(count)
-        if op == 'X':
-            substitutions += count
-        elif op == 'I':
-            insertions += count
-        elif op == 'D':
-            deletions += count
-        # edlib task='path' emits =/X/I/D; M is retained for compatibility.
-    return substitutions, insertions, deletions
+# N in the read matches any base in edlib's prefilter, as in the exact alignment.
+EDLIB_N_EQUALITIES = [('N', base) for base in 'ACGT']
 
 
-def _capture_anchored_endpoint_indels(locations, candidate_length, capture_pos):
-    """Count HW-free target bases at the capture-adjacent gRNA endpoint.
+def anchored_alignment_subs(reference, window, capture_pos, max_indel):
+    """Fewest substitutions for aligning the whole reference to the window
+    with exactly k indels, for k = 0..max_indel (a large value if impossible).
 
-    In HW mode target prefix/suffix outside the aligned infix are free. The
-    endpoint next to a matched capture sequence is not a biological flank:
-    skipped bases there represent a terminal gRNA insertion and must count as
-    indels. The far endpoint is deliberately left free because the wide window
-    contains read sequence beyond the unanchored gRNA end.
+    The alignment is anchored at the capture-adjacent end of the window:
+    window bases skipped there are insertions. The far end is free, because
+    the window extends past the protospacer into unrelated read sequence.
+    N in the window matches any base.
     """
-    if not locations or capture_pos not in ('back', 'front'):
-        return 0
-    if capture_pos == 'back':
-        # gRNA starts immediately after capture; choose the leftmost optimum.
-        start, _end = min(locations, key=lambda loc: loc[0])
-        return start
-    # gRNA ends immediately before capture; choose the rightmost optimum.
-    _start, end = max(locations, key=lambda loc: loc[1])
-    return candidate_length - 1 - end
+    if capture_pos == 'front':
+        reference, window = reference[::-1], window[::-1]
+    m, n = len(reference), len(window)
+    inf = m + n + 1
+    best, prev = [], None
+    for k in range(max_indel + 1):
+        cur = [[inf] * (n + 1) for _ in range(m + 1)]
+        if k == 0:
+            cur[0][0] = 0
+        for i in range(m + 1):
+            row, up = cur[i], cur[i - 1] if i else None
+            for j in range(n + 1):
+                v = row[j]
+                if i and j:
+                    v = min(v, up[j - 1] + (reference[i - 1] != window[j - 1]
+                                            and window[j - 1] != 'N'))
+                if k and i:
+                    v = min(v, prev[i - 1][j])      # reference base deleted in the read
+                if k and j:
+                    v = min(v, prev[i][j - 1])      # extra base inserted in the read
+                row[j] = v
+        best.append(min(cur[m]))
+        prev = cur
+    return best
 
 
-def collect_grna_edlib_candidates(candidate_window, lookups, max_mm, max_indel,
-                                   capture_pos=None):
-    """Return threshold-passing (value, substitutions, indels) edlib hits.
+def collect_grna_edlib_candidates(candidate_window, lookups, indel_sub_mm, max_indel,
+                                  capture_pos, indel_free_max_mm):
+    """Return (value, substitutions, indels) for references that align to the
+    window within the thresholds, using the fewest indels, then the fewest
+    substitutions.
 
-    Reference is the edlib query and the wide candidate window is the target.
-    ``capture_pos`` enables correction for target bases HW would otherwise
-    freely trim at the gRNA endpoint adjacent to the capture sequence.
+    edlib (semi-global edit distance) only preselects references whose edit
+    distance can be within the thresholds; the counts come from the exact
+    capture-anchored alignment above. Indel-free alignments must respect
+    indel_free_max_mm (--protospacer-mismatches); alignments with indels,
+    indel_sub_mm (--indel-max-substitutions), and must need fewer
+    substitutions than any alignment with fewer indels.
     """
     if edlib is None:
         raise RuntimeError('edlib is required for indel-aware gRNA matching')
 
     matches = []
-    cutoff = max_mm + max_indel
+    cutoff = max(indel_sub_mm, indel_free_max_mm) + max_indel
     for reference, value in lookups['grna_map'].items():
-        result = edlib.align(reference, candidate_window, mode='HW',
-                             task='path', k=cutoff)
+        result = edlib.align(reference, candidate_window, mode='HW', task='distance',
+                             k=cutoff, additionalEqualities=EDLIB_N_EQUALITIES)
         if result['editDistance'] < 0:
             continue
-        substitutions, insertions, deletions = parse_cigar_ops(result['cigar'])
-        indels = insertions + deletions
-        indels += _capture_anchored_endpoint_indels(
-            result.get('locations'), len(candidate_window), capture_pos
-        )
-        if substitutions <= max_mm and indels <= max_indel:
-            matches.append((value, substitutions, indels))
+        subs_by_indels = anchored_alignment_subs(reference, candidate_window,
+                                                 capture_pos, max_indel)
+        for indels, subs in enumerate(subs_by_indels):
+            # An indel is only accepted if it explains the read with fewer
+            # substitutions than any alignment with fewer indels; otherwise a
+            # phantom terminal deletion would let any read with up to
+            # indel_sub_mm substitutions through.
+            if indels and subs >= min(subs_by_indels[:indels]):
+                continue
+            if subs <= (indel_free_max_mm if indels == 0 else indel_sub_mm):
+                matches.append((value, subs, indels))
+                break
     return matches
-
-
-def match_grna_edlib(candidate_window, lookups, max_mm, max_indel,
-                      capture_pos=None):
-    """Public edlib matching entry point."""
-    return collect_grna_edlib_candidates(
-        candidate_window, lookups, max_mm, max_indel, capture_pos=capture_pos
-    )
 
 
 def match_grna_with_mismatches(
@@ -784,11 +788,11 @@ def match_grna_with_mismatches(
     allow_indel=False, max_indel=1, indel_sub_mm=2, capture_pos=None,
     return_all=False
 ):
-    """Use substitution-first matching with an edlib-only fallback.
+    """Use substitution-first matching with an indel fallback.
 
     A unique substitution-only result is final.  This intentionally gives
-    sub_2 priority over a possible indel_1 result.  edlib is consulted only
-    when substitution matching cannot make a unique assignment.
+    sub_2 priority over a possible indel_1 result.  The indel fallback is
+    consulted only when substitution matching cannot make a unique assignment.
     """
     seq_len = lookups['seq_len']
     max_mm = lookups.get('max_mm', max_mismatch_allowed(seq_len))
@@ -818,23 +822,18 @@ def match_grna_with_mismatches(
     if sub_reason == 'unique' or not allow_indel or max_indel == 0:
         return sub_best, sub_all, sub_reason
 
-    # Strict fallback: keep indel=0 results because HW can trim a terminal
-    # indel for free. The capture-side endpoint audit in collect_* corrects it.
+    # Indel fallback. N in the part of the window an alignment can reach
+    # (protospacer + max_indel bases from the capture side) counts toward
+    # --max-n; N further out is ignored.
     edlib_matches = []
-    seen_edlib_keys = set()
-    if candidate_window is not None and count_n_bases(candidate_window) <= max_n_bases:
-        for window in expand_n_bases(candidate_window):
+    if candidate_window is not None:
+        reach = seq_len + max_indel
+        reachable = candidate_window[:reach] if capture_pos == 'back' else candidate_window[-reach:]
+        if count_n_bases(reachable) <= max_n_bases:
             for value, mm, indel in collect_grna_edlib_candidates(
-                    window, lookups, indel_sub_mm, max_indel,
-                    capture_pos=capture_pos):
-                key = (value[0], value[1], value[2], mm, indel)
-                if key not in seen_edlib_keys:
-                    seen_edlib_keys.add(key)
-                    edlib_matches.append((value, mm, indel, candidate_window))
-
-    # An indel-free fallback hit must still respect the substitution threshold;
-    # --indel-max-substitutions applies only to hits that contain an indel.
-    edlib_matches = [x for x in edlib_matches if x[2] > 0 or x[1] <= max_mm]
+                    candidate_window, lookups, indel_sub_mm, max_indel,
+                    capture_pos, max_mm):
+                edlib_matches.append((value, mm, indel, candidate_window))
 
     # Within true fallback, fewer indels are preferred before substitutions.
     return _resolve_matches(edlib_matches, lambda x: (x[2], x[1]))
@@ -1206,8 +1205,11 @@ def _read_chunks(read_pairs, chunk_size, lib_id):
             while True:
                 r1_lines = [f1.readline() for _ in range(4)]
                 r2_lines = [f2.readline() for _ in range(4)]
-                if not r1_lines[0] or not r2_lines[0]:
+                if not r1_lines[0] and not r2_lines[0]:
                     break
+                if not (r1_lines[3] and r2_lines[3]):
+                    sys.exit(f'ERROR: {r1_path} and {r2_path} have different numbers of reads, '
+                             'or one ends with an incomplete record')
                 chunk.append((r1_lines[0].strip(), r1_lines[1].strip(), r1_lines[3].strip(),
                               r2_lines[0].strip(), r2_lines[1].strip(), r2_lines[3].strip()))
                 if len(chunk) >= chunk_size:
