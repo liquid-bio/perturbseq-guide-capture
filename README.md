@@ -69,17 +69,25 @@ CRISPR	CRISPR Guide Capture	CRISPR_L002_R1.fastq.gz	CRISPR_L002_R2.fastq.gz
 
 ## Usage
 
+The minimal run needs four options; everything else has a default (3′ v3, up to 10% mismatches, no indels):
+
 ```bash
-perturbseq-guide-capture \
-  --feature-ref feature_reference.csv \
-  --libraries libraries.tsv \
-  --output-dir out \
-  --chemistry SC3Pv3 --cellranger /path/to/cellranger \
-  --capture-mismatches 10% --protospacer-mismatches 10% --max-n 2 \
-  --allow-indels --max-indels 1 --indel-max-substitutions 2 \
-  --construct-barcode-captures TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA \
-  --workers 16 --chunk-size 500000
+perturbseq-guide-capture --feature-ref feature_reference.csv --libraries libraries.tsv \
+    --cellranger /path/to/cellranger --output-dir out
 ```
+
+Add options as needed. For example, to tolerate N bases and indels, use 16 processes, and let agreeing spacers override the construct barcode:
+
+```bash
+perturbseq-guide-capture --feature-ref feature_reference.csv --libraries libraries.tsv \
+    --cellranger /path/to/cellranger --output-dir out \
+    --max-n 2 --allow-indels --workers 16 \
+    --construct-barcode-captures TGGAATTCTCGGGTGCCAAGG,CCTTGGCACCCGAGAATTCCA
+```
+
+Run `perturbseq-guide-capture --help` for the full list.
+
+**Chemistry and cell barcodes**
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -88,14 +96,25 @@ perturbseq-guide-capture \
 | `--barcode-whitelist` / `--barcode-translation` | – | Barcode files given directly; override `--cellranger` |
 | `--umi-length` | from `--chemistry` | UMI length after the cell barcode |
 | `--cell-barcode-min-confidence` | `0.975` | Posterior confidence needed to correct a cell barcode (Cell Ranger default) |
-| `--capture-mismatches` | `10%` | Mismatches allowed in the capture sequence; an integer, or a percentage of its length rounded half up (10% of 15 bp = 2, 10% of 23 bp = 2, 0% = 0) |
+
+**Matching**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--capture-mismatches` | `10%` | Mismatches allowed in the capture sequence: an integer, or a percentage of its length rounded half up (10% of 15 bp = 2, 10% of 23 bp = 2, 0% = 0) |
 | `--protospacer-mismatches` | `10%` | Mismatches allowed in the protospacer, same format |
-| `--max-n` | `0` | N bases allowed in the capture or protospacer region; each N is expanded to A/C/G/T |
-| `--allow-indels` | off | Enable the edlib fallback for protospacers with insertions or deletions |
-| `--max-indels` | `1` | Maximum insertions + deletions in the fallback |
-| `--indel-max-substitutions` | `2` | Maximum substitutions in the fallback |
-| `--construct-barcode-captures` | off | Capture sequences (pattern without `(BC)`) that read a construct barcode; see below |
-| `--workers` / `--chunk-size` | `1` / `200000` | Worker processes and read pairs per chunk |
+| `--max-n` | `0` | N bases allowed in the capture or protospacer region; N matches any base |
+| `--allow-indels` | off | Also match protospacers with insertions or deletions |
+| `--max-indels` | `1` | Maximum insertions + deletions |
+| `--indel-max-substitutions` | `2` | Maximum substitutions in a match with indels |
+| `--construct-barcode-captures` | off | Capture sequences (pattern without `(BC)`) that read a construct barcode; see [Spacer priority](#spacer-priority---construct-barcode-captures) |
+
+**Run**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--workers` | `1` | Worker processes |
+| `--chunk-size` | `200000` | Read pairs per chunk |
 
 With 16 workers and `--allow-indels`, throughput is about 70,000–160,000 read pairs per second, depending on node load and file system.
 
